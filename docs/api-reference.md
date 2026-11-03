@@ -1,0 +1,133 @@
+# Public API reference
+
+Import public names from `pyaudiohost`. Backend modules and `_worker` are internal.
+`AudioHost` and `Host` are aliases of `PluginChain` and expose the same array API.
+
+All public exports have English docstrings in their defining Python modules.
+Class documentation covers constructor arguments and data fields; method and
+property docstrings describe return values, validation, ownership, and lifecycle.
+The imported names retain this documentation for IDE tooltips and Python help:
+
+```python
+import pyaudiohost
+
+help(pyaudiohost.Plugin)
+help(pyaudiohost.Plugin.prepare)
+help(pyaudiohost.PluginChain.render)
+help(pyaudiohost.scan_plugins)
+```
+
+`Plugin`, `PluginChain`, and their aliases support `with` statements. Leaving a
+context closes its owned workers without suppressing exceptions. Metadata classes
+`PluginDescription` and `ScanResult` use the dataclass-generated constructors.
+
+## Loading and descriptions
+
+```text
+Plugin(path, *, plugin_id=None, timeout=30.0)
+load_plugin(path, *, plugin_id=None, timeout=30.0)
+```
+
+`path` is a string, `Path`, or `PluginDescription`. Passing a description selects
+its native class ID. A handle owns an isolated worker and should be used as a
+context manager or closed explicitly. `timeout` is the default request timeout
+in seconds. AAX loading is rejected; use `probe_aax()` instead.
+
+`PluginDescription` is an immutable dataclass:
+
+| Field | Type | Default |
+| --- | --- | --- |
+| `id` | `str` | Required native class ID |
+| `name` | `str` | Required display name |
+| `path` | `str` | Required resolved path or AU registry ID |
+| `format` | `str` | Required format code |
+| `vendor` | `str` | `""` |
+| `version` | `str` | `""` |
+| `is_instrument` | `bool` | `False` |
+
+`description.to_dict()` returns a serializable dictionary.
+
+## Plugin methods
+
+| Method | Behavior |
+| --- | --- |
+| `prepare(sample_rate=48000, block_size=1024, channels=2, *, offline=False)` | Configure processing; returns the handle |
+| `process(audio, sample_rate=None, *, position=0, playing=True, tempo=120.0)` | Return `(channels, frames)` float32 audio with native latency retained |
+| `parameters()` | Return parameter metadata/value dictionaries |
+| `set_parameter(parameter_id, value)` | Set a normalized finite value in `[0, 1]` |
+| `save_state()` | Return native state as bytes |
+| `load_state(state)` | Restore bytes into the same native class |
+| `snapshot()` | Return description, instance ID, bypass, and base64 state |
+| `clone(*, sample_rate=None, block_size=None, offline=True)` | Return an independent handle with copied settings |
+| `reset()` | Reset processing history while preserving plugin settings |
+| `open_editor()` | Open/activate the worker's native plugin view |
+| `close_editor()` | Close only the native view |
+| `close()` | Close editor and plugin worker; safe to repeat |
+
+Properties: `name`, `description`, `id` (instance UUID string), `bypassed` (mutable),
+`closed`, `latency_samples`, `tail_samples`, and `editor_is_open`. Timing properties
+report the worker's latest native timing information. They may briefly lag a GUI
+change until the main thread refreshes/reconfigures the processor.
+
+## PluginChain
+
+```text
+PluginChain(plugins=(), *, sample_rate=48000, block_size=1024, channels=2)
+```
+
+`plugins` is an iterable of paths, descriptions, or existing handles. Paths and
+descriptions create owned handles; existing handles are borrowed.
+
+| Method/property | Behavior |
+| --- | --- |
+| `prepare(sample_rate=48000, block_size=1024, channels=2)` | Reconfigure the chain; returns the chain |
+| `plugins` | Ordered tuple of handles |
+| `add_plugin(path, *, plugin_id=None)` | Prepare/add a handle and return it |
+| `remove_plugin(plugin)` | Remove; close if owned; return the handle |
+| `move_plugin(plugin, index)` | Change order using a Python list insertion index |
+| `latency_samples` | Sum latency of enabled handles |
+| `process(audio, *, reset=False, position=None, tempo=120.0)` | Process a streaming block and retain DSP history/latency |
+| `render(audio, *, tail_seconds=0.0, progress=None, cancel=None, tempo=120.0)` | Render a snapshot with latency compensation and return an array |
+| `reset()` | Reset native DSP history and chain position |
+| `snapshot()` | Return a serializable chain dictionary |
+| `save_state()` | Return UTF-8 JSON bytes |
+| `load_state(state)` | Transactionally replace the chain from bytes or a dictionary |
+| `close()` | Close owned handles and detach borrowed handles |
+
+Configuration attributes: `sample_rate`, `block_size`, and `channels`. Use
+`prepare()` to change them rather than assigning them directly. The chain supports
+context management.
+
+`progress` is a synchronous callable receiving a fraction from 0 through 1;
+`cancel` is a `threading.Event`. See [rendering](rendering.md) for their full
+contracts and examples. File names, file objects, and output device arguments are
+not accepted by processing methods.
+
+## Discovery functions
+
+| Function | Result |
+| --- | --- |
+| `default_search_paths()` | Platform-default `Path` list including environment additions |
+| `find_plugin_paths(paths=None)` | Sorted, deduplicated candidate paths without native inspection |
+| `inspect_plugin(path, *, timeout=20.0)` | List of descriptions from one path/registry query |
+| `scan_plugins(paths=None, *, timeout=20.0, include_instruments=False, probe_aax_plugins=False)` | `ScanResult` |
+| `probe_aax(path, *, timeout=20.0)` | Module/export/version dictionary; processing unavailable |
+| `capabilities()` | Implemented formats, probe-only formats, and default search paths |
+
+`ScanResult.plugins` is a list of descriptions. `errors` maps candidate paths to
+error strings; `aax_reports` maps AAX candidate paths to probe dictionaries.
+See [discovery](discovery.md) for search semantics and AU identifiers.
+
+## Errors
+
+| Exception | Meaning |
+| --- | --- |
+| `AudioHostError` | Base host/native-operation failure |
+| `HostCrashedError` | Worker exited or communication failed |
+| `HostTimeoutError` | Operation exceeded its deadline; worker terminated |
+| `UnsupportedFormatError` | Unsupported format, platform, or reserved AAX processing |
+| `ValueError` | Invalid array/configuration, parameter value, or public input |
+
+`HostTimeoutError` also subclasses Python's `TimeoutError`. After a timeout/crash,
+discard the closed handle and load a fresh instance. Native error messages arrive
+as `AudioHostError` with the original error type/message included in the text.

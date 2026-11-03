@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyaudiohost"
+version = "0.1.0"
+description = "Python audio effect hosting with NumPy arrays and native plugin editors"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+dependencies = [
+  "numpy>=1.24",
+  "pywin32>=308; sys_platform == 'win32'",
+  "python-xlib>=0.33; sys_platform == 'linux'",
+  "pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'",
+  "rubicon-objc>=0.5; sys_platform == 'darwin'"
+]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Topic :: Multimedia :: Sound/Audio",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.11"]
+
+[tool.setuptools]
+packages = ["pyaudiohost", "pyaudiohost.backends"]
+include-package-data = true
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["hardware: requires a physical audio output or a visible plugin editor"]

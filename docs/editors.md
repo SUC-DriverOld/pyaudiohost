@@ -1,0 +1,60 @@
+# Native plugin editors
+
+```python
+effect.open_editor()
+assert effect.editor_is_open
+# The application may continue processing arrays and handling its own UI events.
+effect.close_editor()
+```
+
+`open_editor()` returns after the view is attached. Each plugin has its own native
+OS window in its isolated worker process. The host does not require the application
+to use a particular GUI toolkit or to supply a parent window handle.
+
+## Window implementation
+
+| Platform | Native container | Plugin attachment |
+| --- | --- | --- |
+| Windows | Win32 window created through pywin32 | HWND |
+| macOS | Cocoa NSWindow and NSView through PyObjC | NSView / Audio Unit view controller |
+| Linux | X11 window created through python-xlib | X11EmbedWindowID |
+
+Plugin editors and their containers do not use Tkinter. The standalone player uses
+Tkinter for its own controls, which is independent of how plugin views are hosted.
+The view inside the container is the plugin's own editor, with the vendor's widgets
+and interaction behavior.
+
+macOS AUv2 effects with no native Cocoa view receive a generic parameter editor
+built with Cocoa labels and sliders. AUv3 effects use their requested native view
+controller. VST2/VST3 effects without an editor report an error from `open_editor()`.
+
+## Threading and window dragging
+
+Native window creation, event pumping, view attachment, state operations, and
+plugin lifecycle calls run on the worker's main thread. Audio blocks are serviced
+by a separate thread, with lifecycle changes synchronized against processing.
+
+Windows runs a nested message loop while a user holds a title bar, drags a window,
+or resizes it. The separate audio thread allows processing to continue during
+that loop. VST3 DSP-to-controller parameter updates are queued back to the main
+thread rather than invoking UI controller methods from the audio thread.
+
+Operations that need the UI thread, such as opening/closing an editor or saving
+state, can wait for a native modal interaction to end. Avoid repeatedly requesting
+such operations from an application's audio production path.
+
+## Closing, reopening, and resizing
+
+Closing the title bar removes the editor view but keeps the effect loaded and
+processing. `editor_is_open` reflects the window's status. The same handle can
+open its editor again later. Closing the plugin or owning chain closes its editor
+and worker as well.
+
+VST3 resize requests are translated to the host container and forwarded to the
+view. Support for particular editor dimensions, user resizing, DPI changes, and
+multi-monitor behavior also depends on the plugin. These details still require
+platform-specific compatibility testing.
+
+On Linux, use X11 or XWayland; a pure native Wayland editor attachment is not
+implemented. On macOS, legacy VST2 Carbon editors are not supported. In a headless
+session, omit `open_editor()` and ensure the plugin itself can run without a GUI.

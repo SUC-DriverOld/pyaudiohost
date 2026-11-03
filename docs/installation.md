@@ -1,0 +1,95 @@
+# Installation
+
+## Python and uv
+
+Use Python 3.10 or newer. From the repository root:
+
+```sh
+uv sync --dev
+uv run python -c "import pyaudiohost; print(pyaudiohost.__version__)"
+```
+
+`uv sync --dev` creates the project environment, installs this checkout as an
+editable package, and includes pytest and Ruff. To add the checkout to a separate
+uv application, run this command in that application's directory:
+
+```sh
+uv add /absolute/path/to/pyaudiohost
+```
+
+For an existing activated environment, `python -m pip install .` also works.
+
+## Runtime dependencies
+
+| Dependency | Installed where | Purpose |
+| --- | --- | --- |
+| NumPy | All platforms | Channel buffers and the public array interface |
+| pywin32 | Windows | Native Win32 windows, messages, and COM thread initialization |
+| python-xlib | Linux | X11 window creation and native editor event handling |
+| PyObjC Cocoa framework | macOS | NSApplication, NSWindow, native editor views, and generic AU controls |
+| Rubicon ObjC | macOS | Objective-C completion blocks for asynchronous Audio Unit operations |
+
+The package uses the Python standard library for `ctypes`, multiprocessing,
+threading, and serialization. It does not depend on Pedalboard, SoundDevice,
+SoundFile, or SciPy. It does not perform file decoding, file encoding, device
+playback, or sample rate conversion.
+
+The standalone player declares its own SoundDevice and SoundFile dependencies.
+`uv run --script examples/player.py` resolves those independently using the
+script's inline dependency metadata.
+
+## Native platform requirements
+
+On Windows, the editor container uses Win32 through pywin32. On macOS, it uses
+Cocoa through PyObjC. On Linux, it uses X11 through python-xlib and
+requires an X11 or XWayland session with a valid `DISPLAY` for native editors.
+Tkinter is used only by the standalone player, not by plugin editor containers.
+A Linux Python installation may need a separate Tk package to run that player.
+
+Headless array processing does not create an editor window. The plugin itself
+may still have platform, graphics, licensing, or session requirements.
+
+Install compatible plugin binaries yourself. The Python package does not bundle
+plugins, plugin licenses, or vendor SDKs. A 64-bit Python process cannot load a
+32-bit plugin. See [platform support](platform-support.md) for format limitations.
+
+## Plugin bundle paths
+
+Pass the **outer bundle directory** to `load_plugin()`, `PluginChain`, or
+`inspect_plugin()`. A bundle is a directory whose name ends in a plugin extension;
+the same extension can also identify a single-file plugin.
+
+For example, with this Windows VST3 bundle:
+
+```text
+C:/Program Files/Common Files/VST3/Effect.vst3/
+    Contents/
+        x86_64-win/
+            Effect.vst3
+```
+
+Use:
+
+```python
+plugin_path = r"C:\Program Files\Common Files\VST3\Effect.vst3"
+```
+
+The host resolves the compatible binary in the bundle. Do not append
+`Contents/x86_64-win/Effect.vst3`. On macOS, point to the outer `.vst3`, `.vst`, or
+`.component` directory; on Linux, point to the outer VST3 bundle directory. For a
+single-file Windows VST2 `.dll`, Linux VST2 `.so`, or single-file VST3, use that
+file's path directly. Selecting **Plugin bundle** in the example player chooses
+the outer directory.
+
+## Distribution builds
+
+```sh
+uv build
+```
+
+Setuptools builds a pure Python `py3-none-any` wheel and a source distribution.
+The build uses setuptools and the Python package sources directly. The host loads
+native third-party plugin binaries at runtime.
+
+Examples and tests are repository tools and are excluded from the installed
+package. The source distribution includes these documentation guides.

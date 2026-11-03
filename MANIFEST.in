@@ -1,0 +1,5 @@
+include README.md LICENSE THIRD_PARTY_NOTICES.md
+recursive-include pyaudiohost *.py
+recursive-include docs *.md
+prune tests
+prune examples

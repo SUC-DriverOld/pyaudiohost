@@ -1,0 +1,108 @@
+# Troubleshooting
+
+## Spawn/bootstrap errors
+
+Create plugin handles under `if __name__ == "__main__":` in a real Python script.
+The host uses multiprocessing spawn on every platform, so importing your script in
+a child must not start additional plugin processes. For a frozen application, also
+call `multiprocessing.freeze_support()` at the guarded entry point. Interactive
+notebooks and non-importable interactive entry points may require a separate script.
+
+## A plugin cannot load
+
+Check that Python and the plugin use the same operating system/architecture.
+Select the outer `.vst3`, `.vst`, `.component`, or `.aaxplugin` bundle when relevant,
+not an arbitrary file inside it. Install/activate the plugin through its vendor's
+normal mechanism. A plugin can fail because of a missing system library, license,
+unsupported format, or incompatible version.
+
+Use `inspect_plugin(path)` to enumerate classes and select the intended effect by
+description. AAX is probe only. `capabilities()` describes host implementations,
+not the availability of installed or activated plugins.
+
+## Ozone 12 and `setProcessing()`
+
+Older checkouts rejected Ozone 12 with `VST3 setProcessing failed` and native code
+`0x80004001` (sometimes displayed as signed `-0x7fffbfff`). This is the SDK's
+`kNotImplemented`, rather than an unsupported plugin file or bundle path. The host
+now accepts this optional notification result and continues with audio processing.
+Restart the application after updating the source so new workers load the fix.
+Other initialization/processing errors are still reported normally.
+
+## Nonfatal results and plugin diagnostics
+
+Native results are handled according to the operation that returned them.
+The following compatibility rules are applied automatically:
+
+| Operation or diagnostic | Handling |
+| --- | --- |
+| VST3 `setProcessing()` returns `kResultFalse` or `kNotImplemented` | Accept this optional processing notification and continue to actual processing. |
+| VST3 `setBusArrangements()` returns `kResultFalse` | Read back the actual buses. Keep a matching layout, retry mono when needed, or adapt a valid mono/stereo main layout. Reject incompatible main buses. |
+| Vendor output such as `SkIcuLoader` / `icudtl.dat` text | Treat it as native diagnostic output. Text on stderr alone does not make a host request fail. |
+
+Bus counts and channel counts are refreshed after negotiation, including declined
+requests, because a plugin can select a different layout. The audio processor
+uses the verified layout for buffer allocation and mono/stereo adaptation.
+
+Allowances belong to individual operations. The same nonzero result remains an
+error for required calls such as float32 support checks, `setupProcessing()`,
+`setActive(true)`, `process()`, and component state save/restore. Unexpected native
+errors, worker crashes, and timeouts still propagate to the caller. Vendor logs
+remain available on stderr for diagnosis; the host does not infer success or
+failure by matching their text.
+
+## Worker timeouts and native crashes
+
+`HostTimeoutError` means the host terminated an unresponsive worker. A
+`HostCrashedError` means the worker exited or communication failed. Close/discard
+that handle and create a fresh one. Increasing `timeout=` may help unusually slow
+initialization, but does not repair a native crash.
+
+Calls requiring the main thread can wait while a native dialog or modal window
+interaction is active. Audio processing uses a separate thread so normal editor
+move/resize loops do not stop array requests. A vendor's own plugin can still
+introduce blocking behavior internally.
+
+## Silent or incomplete output
+
+Confirm the array is `(channels, frames)` rather than `(frames, channels)`, the
+sample rate is the actual array rate, and the plugin is an effect with a compatible
+main bus. Check native bypass/mute/output settings and vendor licensing.
+
+Streaming processing retains native latency. The first block of a lookahead
+limiter can be entirely silent, and the final input remains buffered until you
+flush zeros. Use `render()` for compensated offline results. Use explicit tails
+when a delay/reverb is cut off after the original input length.
+
+If rendering reports a latency change, let the plugin finish changing settings
+and retry. Do not change an offline instance's configuration during a render.
+
+## Editor cannot open
+
+VST2/VST3 effects may lack a custom editor. macOS supports Cocoa/NSView paths, not
+legacy Carbon editors. Linux editor containers use X11/XWayland and require a valid
+`DISPLAY`; pure Wayland attachment is not implemented. Windows uses pywin32 and
+macOS uses PyObjC. Plugin editor containers do not require Tkinter.
+
+Tkinter import errors from `examples/player.py` concern the standalone application.
+Install Tk support for that Python distribution, or use another application UI.
+
+## Playback errors, rate rejection, or dropouts
+
+The library does not open an audio device. In the example, inspect the default
+SoundDevice output and select audio with a rate supported by that device. The
+example preserves file sample rate and does not resample it. Different file codecs
+also depend on the installed SoundFile/libsndfile support.
+
+Python scheduling, IPC, plugin DSP, and device buffering contribute to playback
+behavior. Use an audio production thread and suitable device latency; avoid
+blocking host calls directly in a strict low-latency callback. Chain edits may
+require rebuilding the processing state and playback buffer.
+
+## Progress does not update the GUI
+
+`progress=` executes in the render caller's thread. If rendering runs on the GUI
+thread, that thread cannot repaint while blocked. Run it in a background thread and
+pass progress through a queue. Update widgets from the GUI thread's event loop.
+Progress measures completed audio frames; native loading and cleanup can take time
+without intermediate fractional updates. See [rendering](rendering.md).

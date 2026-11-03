@@ -1,0 +1,53 @@
+# Platform support
+
+## Implementation matrix
+
+| Format | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| VST2 effects | Audio, state, parameters, native HWND editor | Audio, state, parameters, Cocoa editor | Audio, state, parameters, X11 editor |
+| VST3 effects | Audio, state, parameters, native HWND editor | Audio, state, parameters, NSView editor | Audio, state, parameters, X11 editor and VST3 run loop |
+| AUv2/AUv3 effects | Unavailable | Registered AudioToolbox components, state, parameters, native views | Unavailable |
+| AAX | Module/export/version probe only | Module/export/version probe only | Unavailable |
+
+The matrix describes implemented code paths, not a certification of every plugin
+or platform. AU uses PyObjC for Cocoa and Rubicon ObjC for completion blocks;
+Windows containers use pywin32; Linux containers use python-xlib.
+
+## Local verification
+
+The available development environment is Windows x64. Real FabFilter Pro-Q 4,
+Pro-C 2, and Pro-L 2 VST2/VST3 binaries have been checked for loading, parameter
+metadata, native state, native editor open/close, processing during a real OS
+window move loop, audio playback, and WAV export. Pro-Q 4 stereo passthrough and
+parameter/state restoration also have native integration regression tests.
+Pro-L 2 verifies latency compensation across multiple blocks and retained output
+at the beginning/end of the input.
+
+The 21 locally installed Ozone 12 VST3 effects have also passed preparation,
+streaming processing, state restoration, and offline rendering. Ozone 12,
+Equalizer, and Maximizer have been exercised with native editors, playback, and
+OS window movement; main Ozone/Maximizer have GUI reopen/clean-exit regressions.
+The backend accepts the SDK-default `kNotImplemented` from `setProcessing()` while
+still checking actual processing results and other initialization failures.
+
+No local AU, macOS Cocoa, or Linux plugin/editor compatibility result is claimed.
+Those paths require testing with matching installed plugins and native desktops.
+Configured CI covers general Python logic and builds on Windows/macOS/Linux; native
+integration tests skip when their required plugins are absent. A passing general
+CI run alone is not a native plugin compatibility guarantee.
+
+## Scope
+
+The current public audio interface is for mono/stereo float32 effects. It does not
+provide MIDI input, MIDI output, synthesizer hosting, external sidechain audio,
+multichannel/surround processing, sample-accurate automation scheduling, or device
+and file management. Auxiliary VST3 input buses receive silence. Plugins and
+Python must have matching architecture; there is no 32/64-bit or cross-CPU bridge.
+
+VST2 Carbon editors and pure native Wayland editor attachment are not implemented.
+Linux editors need X11 or XWayland. Audio Unit tempo/transport callbacks are not
+forwarded by the current AU backend. AAX processing/editor hosting remains reserved.
+
+Each plugin runs in its own process, which limits a native crash to that worker.
+This is not a security sandbox. Audio transfer uses blocking IPC and Python
+scheduling, so applications need buffering appropriate to their playback backend.
