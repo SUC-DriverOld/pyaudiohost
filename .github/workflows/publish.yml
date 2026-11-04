@@ -1,0 +1,148 @@
+name: Publish to PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. 0.1.0 (without v)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-pypi
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Validate, test and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - name: Check branch and tag
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Run this workflow from the default branch ($DEFAULT_BRANCH)."
+            exit 1
+          fi
+          python -c 'import runpy, os; runpy.run_path(".github/scripts/release.py")["version_tuple"](os.environ["RELEASE_VERSION"])'
+          if git show-ref --verify --quiet "refs/tags/v$RELEASE_VERSION"; then
+            echo "::error::Tag v$RELEASE_VERSION already exists. Choose a new version."
+            exit 1
+          fi
+      - name: Prepare release version
+        id: version
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: python .github/scripts/release.py prepare "$RELEASE_VERSION"
+      - name: Install locked dependencies
+        run: uv sync --dev --locked
+      - name: Lint and test
+        run: |
+          uv run --locked ruff check pyaudiohost examples tests .github/scripts
+          uv run --locked pytest -m "not hardware"
+      - name: Build and check distributions
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          uv build --no-sources
+          python .github/scripts/release.py verify "$RELEASE_VERSION" --dist dist
+          uvx --from 'twine>=6.1,<7' twine check --strict dist/*
+          git diff --binary -- pyproject.toml pyaudiohost/__init__.py uv.lock > release.patch
+      - name: Save distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-package-distributions
+          path: dist/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+      - name: Save version changes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-version
+          path: release.patch
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  publish-pypi:
+    name: Tag, publish and create release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pyaudiohost/
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      RELEASE_VERSION: ${{ needs.build.outputs.version }}
+      RELEASE_TAG: ${{ needs.build.outputs.tag }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      SOURCE_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+          enable-cache: false
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-package-distributions
+          path: dist
+      - name: Download version changes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-version
+          path: .release
+      - name: Commit version and push tag
+        run: python .github/scripts/release.py tag "$RELEASE_VERSION" --dist dist
+      - name: Publish wheel and source distribution to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          attestations: true
+          skip-existing: true
+      - name: Create GitHub Release with wheel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')" == true ]]; then
+              gh release upload "$RELEASE_TAG" dist/*.whl --clobber
+              gh release edit "$RELEASE_TAG" --draft=false
+            else
+              gh release download "$RELEASE_TAG" --pattern '*.whl' --dir .release/published
+              cmp dist/*.whl .release/published/*.whl
+            fi
+          else
+            gh release create "$RELEASE_TAG" dist/*.whl --verify-tag --title "$RELEASE_TAG" --generate-notes
+          fi
+          {
+            echo "Published **$RELEASE_TAG**."
+            echo "- PyPI: https://pypi.org/project/pyaudiohost/$RELEASE_VERSION/"
+            echo "- Release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
+          } >> "$GITHUB_STEP_SUMMARY"

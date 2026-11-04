@@ -5,7 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pyaudiohost"
 version = "0.1.0"
-description = "Python audio effect and instrument hosting with NumPy arrays and native editors"
+description = "Python audio effect and instrument hosting with VST2/VST3/AU plugin editors"
+authors = [{ name = "Sucial", email = "1584846096@qq.com" }]
+keywords = [
+  "audio",
+  "audio-plugins",
+  "plugin-host",
+  "vst",
+  "vst2",
+  "vst3",
+  "audio-unit",
+]
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
@@ -18,15 +28,37 @@ dependencies = [
   "rubicon-objc>=0.5; sys_platform == 'darwin'"
 ]
 classifiers = [
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: Implementation :: CPython",
   "Operating System :: Microsoft :: Windows",
   "Operating System :: MacOS",
   "Operating System :: POSIX :: Linux",
   "Topic :: Multimedia :: Sound/Audio",
+  "Topic :: Multimedia :: Sound/Audio :: MIDI",
+  "Topic :: Multimedia :: Sound/Audio :: Sound Synthesis",
+  "Topic :: Software Development :: Libraries :: Python Modules",
 ]
+
+[project.urls]
+"Source Code" = "https://github.com/SUC-DriverOld/pyaudiohost"
+"Bug Tracker" = "https://github.com/SUC-DriverOld/pyaudiohost/issues"
+Documentation = "https://github.com/SUC-DriverOld/pyaudiohost/blob/main/docs/README.md"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.11"]
+
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true
 
 [tool.setuptools]
 packages = ["pyaudiohost", "pyaudiohost.backends"]

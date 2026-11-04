@@ -8,4 +8,5 @@ dist/
 examples/output/
 .test-artifacts/build/
 .test-artifacts/
+.local-notes/
 audio-host-rs/
