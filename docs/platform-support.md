@@ -51,8 +51,11 @@ Instrument checks on macOS Apple Silicon cover MIDI note-on/off output from the
 system DLSMusicDevice and installed Sylenth1 AU. A compiled VST3 test synthesizer
 from the local `audio-host-rs` reference validates zero audio inputs, stereo output,
 exact note offsets across native blocks, held notes, note-off, and clean teardown.
-VST2 note delivery has a C-ABI regression with a zero-input simulated instrument;
-no installed VST2 instrument or Windows/Linux instrument result is claimed.
+VST2 note delivery also has a C-ABI regression with a zero-input simulated instrument.
+On Windows x64, installed Massive X and FabFilter One VST2/VST3 instruments pass
+score rendering, progress, cancellation, and retry checks. The FabFilter One native
+regression also verifies a held live note survives independent offline rendering.
+Linux instruments still need native validation.
 
 High-level instrument rendering has native DLSMusicDevice and Sylenth1 AU checks.
 The VST3 fixture verifies score offsets, automatic note release, preserved live
@@ -66,8 +69,14 @@ VST3 synthesizer fixture exposes 6-, 2-, and 4-channel outputs and verifies sepa
 streaming outputs and aligned offline bus rendering with common progress. ABI
 models cover VST3 negotiation/readback, AU independent input callbacks and output
 timestamps, and VST2 fixed pins, including 64-channel bounds. Installed commercial
-instruments with multiple output buses, native VST2 multichannel processing, and
-Windows/Linux multichannel operation still need native validation.
+instruments with multiple output buses have additional Windows x64 checks: Kontakt 8
+passes streaming and offline rendering with independently selected output buses,
+without an instrument bank loaded. These checks establish bus shapes and processing,
+not audible bank playback. Pro-Q 4 VST3 passes 6/8-channel streaming, offline chain
+rendering, state restoration, and independent stereo/6-channel sidechain checks on
+Windows. VST2 effects with extra input pins retain mono/stereo processing with silent
+unused inputs. Native VST2 surround processing and Linux multichannel operation still
+need validation.
 
 Configured CI covers general Python logic and builds on Windows/macOS/Linux; native
 integration tests skip when their required plugins are absent. A passing general

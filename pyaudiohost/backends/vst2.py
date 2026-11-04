@@ -280,19 +280,20 @@ class VST2Backend:
             requested_buses(self._input_config, [effect.inputs] if effect.inputs else [], channels),
             requested_buses(self._output_config, [effect.outputs], channels),
         ]
-        for config, actual, plan in (
-            (self._input_config, effect.inputs, plans[0]),
-            (self._output_config, effect.outputs, plans[1]),
+        for is_input, config, actual, plan in (
+            (True, self._input_config, effect.inputs, plans[0]),
+            (False, self._output_config, effect.outputs, plans[1]),
         ):
             if not 0 <= actual <= 64:
                 raise AudioHostError("Invalid VST2 channel count")
             if any(value["arrangement"] is not None for value in plan.values()):
                 raise AudioHostError("Explicit speaker masks are available for VST3 only")
-            if (
-                plan
-                and actual != plan[0]["channels"]
-                and not (config is None and actual in (1, 2) and channels in (1, 2))
-            ):
+            legacy = (
+                config is None
+                and channels in (1, 2)
+                and (actual in (1, 2) or (is_input and actual > 2 and effect.outputs in (1, 2)))
+            )
+            if plan and actual != plan[0]["channels"] and not legacy:
                 raise AudioHostError(
                     f"VST2 exposes {effect.inputs} input and {effect.outputs} output pins; requested layout is unsupported"
                 )
@@ -348,9 +349,16 @@ class VST2Backend:
     def process(self, audio, position=0, playing=True, tempo=120.0, midi=()):
         if 0 not in self._active_outputs:
             raise AudioHostError("Main output bus is disabled; use process_buses()")
-        inputs = (
-            {0: adapt_channels(audio, self._active_inputs[0])} if 0 in self._active_inputs else {}
-        )
+        inputs = {}
+        if 0 in self._active_inputs:
+            width = self._active_inputs[0]
+            if self._input_config is None and self.channels <= 2 and width > 2:
+                # Legacy stereo effects may expose extra sidechain input pins.
+                data = np.zeros((width, audio.shape[1]), np.float32)
+                data[:2] = adapt_channels(audio, 2)
+            else:
+                data = adapt_channels(audio, width)
+            inputs[0] = data
         outputs = self.process_buses(inputs, audio.shape[1], position, playing, tempo, midi=midi)
         return adapt_channels(outputs[0], self.channels)
 

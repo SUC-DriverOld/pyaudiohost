@@ -9,7 +9,7 @@ from pyaudiohost import AudioHostError
 from pyaudiohost.backends import vst2
 
 
-def backend_with_pins(inputs, outputs):
+def backend_with_pins(inputs, outputs, captured=None):
     calls = []
 
     @vst2.CALLBACK
@@ -19,6 +19,15 @@ def backend_with_pins(inputs, outputs):
 
     @vst2.PROCESS
     def process(effect, source, target, frames):
+        if captured is not None:
+            captured.append(
+                np.stack(
+                    [
+                        np.ctypeslib.as_array(source[i], shape=(frames,)).copy()
+                        for i in range(inputs)
+                    ]
+                )
+            )
         for channel in range(outputs):
             for frame in range(frames):
                 target[channel][frame] = source[channel][frame] if channel < inputs else channel + 1
@@ -65,3 +74,36 @@ def test_vst2_detects_pin_count_changes_before_native_processing():
     effect.outputs = 8
     with pytest.raises(AudioHostError, match="layout changed"):
         backend.process(np.zeros((6, 32), np.float32))
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+@pytest.mark.parametrize("inputs", [4, 6])
+def test_vst2_legacy_mono_stereo_silences_extra_input_pins(channels, inputs):
+    captured = []
+    backend, _effect, _calls = backend_with_pins(inputs, 2, captured)
+    backend.prepare(48000, 64, channels)
+    source = np.arange(channels * 37, dtype=np.float32).reshape(channels, 37) / 100
+    np.testing.assert_array_equal(backend.process(source), source)
+    expected = np.zeros((inputs, 37), np.float32)
+    expected[:2] = np.repeat(source, 2, axis=0) if channels == 1 else source
+    np.testing.assert_array_equal(captured[0], expected)
+    assert backend.audio_buses()["inputs"][0]["channels"] == inputs
+
+
+def test_vst2_explicit_raw_input_pins_remain_exact_and_preserve_sidechain_data():
+    captured = []
+    backend, _effect, _calls = backend_with_pins(4, 2, captured)
+    with pytest.raises(AudioHostError, match="layout"):
+        backend.prepare(48000, 64, 2, input_buses={0: 2})
+    backend.prepare(48000, 64, 2, input_buses={0: 4}, output_buses={0: 2})
+    source = np.arange(4 * 37, dtype=np.float32).reshape(4, 37) / 100
+    output = backend.process_buses({0: source}, 37)
+    np.testing.assert_array_equal(captured[0], source)
+    np.testing.assert_array_equal(output[0], source[:2])
+
+
+@pytest.mark.parametrize("inputs, outputs, channels", [(6, 6, 2), (8, 6, 6), (2, 6, 2)])
+def test_vst2_legacy_input_padding_does_not_truncate_surround_layouts(inputs, outputs, channels):
+    backend, _effect, _calls = backend_with_pins(inputs, outputs)
+    with pytest.raises(AudioHostError, match="layout"):
+        backend.prepare(48000, 64, channels)

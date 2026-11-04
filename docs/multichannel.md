@@ -185,6 +185,11 @@ counts and does not negotiate `effSetSpeakerArrangement`. For a 16-output VST2
 instrument, request `output_buses={0: 16}` and obtain one 16-channel array. Split
 those pins according to the instrument's documentation in your application.
 
+For a VST2 effect with mono/stereo output and additional input pins, the default
+mono/stereo array path fills the first two input pins and silences the remaining
+pins, preserving existing sidechain-effect behavior. Explicit input bus maps still
+require the full native pin count; use `process_buses()` to supply sidechain data.
+
 ## Limits and verification
 
 - Up to 64 enabled channels in total per direction, not 64 per simultaneous bus.
