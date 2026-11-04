@@ -54,6 +54,12 @@ exact note offsets across native blocks, held notes, note-off, and clean teardow
 VST2 note delivery has a C-ABI regression with a zero-input simulated instrument;
 no installed VST2 instrument or Windows/Linux instrument result is claimed.
 
+High-level instrument rendering has native DLSMusicDevice and Sylenth1 AU checks.
+The VST3 fixture verifies score offsets, automatic note release, preserved live
+notes, cancelled-render cleanup, and successful worker shutdown. Synthetic delayed
+instruments cover latency beyond one block, unreported release tails, late echoes,
+progress parity with effects, callback failures, and concurrent-render rejection.
+
 Configured CI covers general Python logic and builds on Windows/macOS/Linux; native
 integration tests skip when their required plugins are absent. A passing general
 CI run alone is not a native plugin compatibility guarantee.
@@ -61,7 +67,9 @@ CI run alone is not a native plugin compatibility guarantee.
 ## Scope
 
 The public audio interface uses mono/stereo float32 arrays. `Plugin.process()`
-accepts sample-offset `MidiNote` input for instruments. MIDI controllers, sustain,
+accepts sample-offset `MidiNote` input for instruments. `Plugin.render()` adds
+independent offline score rendering, latency compensation, tails, progress, and
+cancellation. MIDI controllers, sustain,
 pressure, pitch bend, SysEx, MIDI output, external sidechain audio, multichannel /
 surround processing, sample-accurate parameter automation, and device/file
 management are not provided by the library. `PluginChain` remains an audio-array

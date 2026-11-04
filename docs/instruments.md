@@ -50,6 +50,70 @@ or preset before it generates audio.
 `PluginChain` processes audio arrays and has no note routing. Render/process an
 instrument using its `Plugin` handle, then feed that output into an effect chain.
 
+## High-level offline rendering
+
+`Plugin.render()` captures the instrument's current native settings into a separate
+offline instance and returns generated audio with reported processing latency
+removed. Its live instance and editor remain available, and its processing history
+is not advanced by the render. It also works before the live handle is prepared.
+
+```python
+from threading import Event
+from pyaudiohost import MidiNote, Plugin
+
+if __name__ == "__main__":
+    cancel = Event()
+    with Plugin("au:aumu:dls :appl") as instrument:
+        audio = instrument.render(
+            duration_seconds=2.0,
+            sample_rate=48000,
+            midi=[
+                MidiNote(60, velocity=0.8),
+                MidiNote(60, velocity=0, sample_offset=48000),
+            ],
+            tail_seconds=None,
+            max_tail_seconds=3.0,
+            progress=lambda fraction: print(f"Rendering: {fraction:.1%}"),
+            cancel=cancel,
+        )
+```
+
+`duration_seconds` describes the score body, rounded to a whole number of frames.
+`sample_rate`, `block_size`, and `channels` default to the live handle's prepared
+configuration, or 48000 Hz / 1024 frames / stereo. Overrides configure only the
+offline copy. MIDI offsets use the rendered sample rate. Note-ons must precede
+the body's end; note-offs can be exactly at that boundary. Remaining held voices
+automatically receive note-offs there, including overlapping notes of the same
+pitch/channel. A score can exceed 4096 events overall; each native block retains
+the 4096-event limit.
+
+| Tail option | Behavior |
+| --- | --- |
+| `tail_seconds=0` | Exactly the score body's frame count |
+| `tail_seconds=n` | Body plus exactly `round(n * sample_rate)` frames; `n` must be between 0 and 30 |
+| `tail_seconds=None` (default) | Process the entire automatic search window, then trim trailing samples at or below magnitude `1e-6`, retaining the whole body |
+
+`max_tail_seconds` sets that search window, between 0 and 30 seconds, defaulting
+to 30. The whole window is processed even if there is an early silent interval:
+an instrument can have a long unreported release or a delayed echo after silence.
+Use a smaller window for quicker exports, or an explicit tail for a fixed output
+length. Sound after the selected window is omitted. Plugin-reported tail length
+does not limit the instrument's automatic search.
+
+The `progress` and `cancel` contracts match [effect rendering](rendering.md):
+progress starts at 0 before state capture, increases after processed blocks, and
+reaches 1 after all blocks have completed. It counts latency and tail flushing,
+not elapsed time. The callback runs synchronously in the render caller's thread;
+GUI code should run rendering in a background thread and queue progress updates.
+Setting `cancel` raises `AudioHostError("Render cancelled")` between native calls.
+Callback exceptions propagate, and temporary workers close on success, failure,
+or cancellation. One render may run per source handle at a time; closed,
+bypassed, and effect-only handles are rejected.
+
+The result is a `(channels, frames)` float32 array. File encoding remains the
+application's responsibility. The Tk piano example provides live playback;
+applications can call this rendering API independently of its interface.
+
 ## Tk piano example
 
 ```sh

@@ -83,6 +83,11 @@ Load an instrument, open its native editor to select a sound, and hold or drag t
 piano keys to play through the default output device. See [instruments](docs/instruments.md)
 for the array/MIDI API and tested scope.
 
+User applications can also call `instrument.render(duration_seconds, midi=notes,
+progress=callback, ...)` to render an independent offline copy with automatic
+note release, latency compensation, tails, and cancellation. Its progress callback
+uses the same 0-to-1 convention as effect-chain rendering.
+
 ## Documentation
 
 Start with the [documentation index](docs/README.md) for the API reference, plugin

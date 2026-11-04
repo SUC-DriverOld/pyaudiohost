@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ._render import render_blocks
 from .discovery import PluginDescription
 from .errors import AudioHostError
 from .plugin import Plugin
@@ -516,13 +517,8 @@ class PluginChain:
                 else min(sum(plugin.tail_samples for plugin in clones), rate * 30)
             )
             desired = source.shape[1] + tail
-            output = np.empty((channels, desired), np.float32)
-            total = desired + latency
-            skip, written, last_audible = latency, 0, source.shape[1]
-            for position in range(0, total, block):
-                if cancel is not None and cancel.is_set():
-                    raise AudioHostError("Render cancelled")
-                count = min(block, total - position)
+
+            def process_block(position, count):
                 data = np.zeros((channels, count), np.float32)
                 available = max(0, min(count, source.shape[1] - position))
                 if available:
@@ -533,22 +529,18 @@ class PluginChain:
                         raise AudioHostError(
                             "Plugin latency changed during render; retry with stable settings"
                         )
-                ignored = min(skip, count)
-                skip -= ignored
-                data = data[:, ignored:]
-                if not np.isfinite(data).all():
-                    raise AudioHostError("A plugin produced non-finite audio samples")
-                output[:, written : written + data.shape[1]] = data
-                if tail_seconds is None:
-                    audible = np.flatnonzero(np.any(np.abs(data) > 1e-6, axis=0))
-                    if audible.size:
-                        last_audible = max(last_audible, written + int(audible[-1]) + 1)
-                written += data.shape[1]
-                if progress:
-                    progress(min(1.0, (position + count) / max(1, total)))
-            if progress and total == 0:
-                progress(1.0)
-            return output[:, :last_audible].copy() if tail_seconds is None else output
+                return data
+
+            return render_blocks(
+                channels=channels,
+                block_size=block,
+                output_frames=desired,
+                latency=latency,
+                process_block=process_block,
+                progress=progress,
+                cancel=cancel,
+                trim_tail_at=source.shape[1] if tail_seconds is None else None,
+            )
         finally:
             for plugin in clones:
                 plugin.close()

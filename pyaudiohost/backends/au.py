@@ -359,7 +359,7 @@ class AUBackend:
         if not (0 if instrument else 1) <= input_count <= 32:
             raise AudioHostError("Invalid Audio Unit input bus count")
         last_error = None
-        for configured_channels in (channels, 1):
+        for configured_channels in dict.fromkeys((channels, 1, 2)):
             format = StreamFormat(
                 sample_rate, fourcc("lpcm"), 1 | 8 | 32, 4, 1, 4, configured_channels, 32, 0
             )
@@ -427,7 +427,7 @@ class AUBackend:
             ),
             "AudioUnitRender",
         )
-        return stereo(output) if self.channels == 2 else output[:1]
+        return stereo(output) if self.channels == 2 else output.mean(axis=0, keepdims=True)
 
     def _parameter_metadata(self):
         size, writable = U(), C.c_ubyte()

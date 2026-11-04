@@ -1,7 +1,8 @@
 # Offline rendering
 
-`PluginChain.render()` returns a NumPy array. It processes a snapshot of the current
-chain using separate offline plugin instances; it does not write a file.
+`PluginChain.render()` for effects and `Plugin.render()` for instruments return
+NumPy arrays. They process snapshots using separate offline plugin instances;
+file writing belongs to the application.
 
 ```python
 result = chain.render(
@@ -13,6 +14,20 @@ result = chain.render(
 
 The chain must be configured for the array's channel count and actual sample rate.
 See [array processing](array-processing.md) for the input contract.
+
+## Instrument rendering
+
+For an instrument, call `instrument.render(duration_seconds, midi=notes, ...)`.
+It generates audio from a note score, releases held notes at the end, compensates
+native latency, and optionally retains a release/effects tail. It shares the
+block renderer and progress/cancellation conventions with effect-chain rendering.
+See [instruments](instruments.md#high-level-offline-rendering) for the full API and
+an example. The caller's live instrument is not reconfigured or advanced.
+
+An instrument's automatic tail uses a configurable search window
+(`max_tail_seconds`, default 30 seconds), then trims trailing silence. The whole
+window is processed to preserve unreported releases and delayed echoes. The
+effect-chain automatic tail below uses the sum of plugin-reported tails instead.
 
 ## Snapshots and latency
 
@@ -92,10 +107,10 @@ the renderer checks between plugin creations and audio blocks and raises
 `AudioHostError("Render cancelled")`. No partial array is returned. Cancellation
 cannot interrupt a native call already in progress; worker timeouts still apply.
 
-Each chain permits one render at a time. A second concurrent render on that chain
+Each chain or instrument handle permits one render at a time. A second concurrent render on it
 raises `AudioHostError`. A failed or cancelled render releases its temporary
-plugins and render lock, so a later render can start normally. The live chain is
-not replaced by the offline copies.
+plugins and render lock, so a later render can start normally. The live instances
+are not replaced by the offline copies.
 
 ## Tail modes
 

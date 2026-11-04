@@ -74,6 +74,13 @@ requested audio/tail length. The renderer calls the application's progress callb
 after blocks and checks its cancellation event between bounded operations.
 All temporary workers are closed on completion, cancellation, or failure.
 
+`Plugin.render()` snapshots a single instrument through an offline clone, schedules
+score notes relative to each native block, and sends note-offs for remaining voices
+at the body boundary. It shares the latency-flushing, finite-sample checking,
+progress, cancellation, and trimming loop with effect-chain rendering. Automatic
+instrument tails process a bounded search window before silence trimming, so
+unreported releases and echoes after silent intervals can be retained.
+
 ## Failures and shutdown
 
 A native plugin crash normally terminates its isolated worker rather than the

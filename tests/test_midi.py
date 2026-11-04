@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from pyaudiohost import MidiNote, Plugin
+from pyaudiohost import AudioHostError, MidiNote, Plugin
 from pyaudiohost.backends._com import call, query, release
 from pyaudiohost.backends._common import I
 from pyaudiohost.backends._vst3_events import Event, EventList
@@ -223,3 +223,36 @@ def test_au_zero_input_instrument_configuration_and_midi_before_render():
         midi=[MidiNote(60, 1, sample_offset=10), MidiNote(60, 0, sample_offset=40)],
     )
     assert calls[-3:] == [("midi", 0x90, 60, 127, 10), ("midi", 0x80, 60, 0, 40), ("render", 64)]
+
+
+def test_au_mono_output_downmixes_a_stereo_only_instrument():
+    from pyaudiohost.backends import au
+
+    backend = au.AUBackend.__new__(au.AUBackend)
+    backend.description = {"is_instrument": True}
+    backend.prepared, backend.unit = False, None
+    backend._input_callback = au.RENDER(lambda *args: 0)
+    backend._get = lambda *args: au.U(0)
+    backend.timing = lambda: {"latency": 0, "tail": 0}
+    layouts = []
+
+    def set_property(prop, value, scope=0, *args, **kwargs):
+        if prop == 8:
+            layouts.append(value.channels)
+            if value.channels != 2:
+                raise AudioHostError("This instrument accepts stereo output only")
+
+    def render(unit, flags, timestamp, bus, frames, buffers):
+        output = C.cast(buffers, C.POINTER(au.BufferList)).contents
+        for channel in range(output.count):
+            pointer = C.cast(output.buffers[channel].data, C.POINTER(C.c_float))
+            np.ctypeslib.as_array(pointer, shape=(frames,))[:] = channel + 1
+        return 0
+
+    backend._set = set_property
+    backend.au = SimpleNamespace(AudioUnitInitialize=lambda unit: 0, AudioUnitRender=render)
+    backend.prepare(48000, 64, channels=1)
+    assert layouts == [1, 2] and backend._unit_channels == 2
+    result = backend.process(np.zeros((1, 64), np.float32))
+    assert result.shape == (1, 64)
+    np.testing.assert_array_equal(result, 1.5)

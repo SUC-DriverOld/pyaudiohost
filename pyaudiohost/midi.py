@@ -20,8 +20,9 @@ class MidiNote:
         Zero-based MIDI channel from 0 through 15.
     sample_offset : int, default 0
         Event position in frames relative to the beginning of the process()
-        input array. Must be smaller than that array's frame count. Long arrays
-        are split into native blocks with event offsets adjusted automatically.
+        array or render() score. In process(), it must be smaller than the array's
+        frame count. In render(), note-offs may be exactly at the score's end.
+        Offsets are adjusted automatically for native processing blocks.
 
     Notes
     -----
@@ -63,9 +64,9 @@ class MidiNote:
         return (0x90 if velocity else 0x80) | self.channel, self.note, velocity
 
 
-def validate_notes(notes, frames):
+def validate_notes(notes, frames, *, limit=4096):
     result = tuple(notes)
-    if len(result) > 4096:
+    if limit is not None and len(result) > limit:
         raise ValueError("At most 4096 MIDI notes are accepted per process() call")
     for note in result:
         if not isinstance(note, MidiNote):

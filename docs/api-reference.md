@@ -53,12 +53,13 @@ in seconds. AAX loading is rejected; use `probe_aax()` instead.
 | --- | --- |
 | `prepare(sample_rate=48000, block_size=1024, channels=2, *, offline=False)` | Configure processing; returns the handle |
 | `process(audio, sample_rate=None, *, position=0, playing=True, tempo=120.0, midi=())` | Return `(channels, frames)` float32 audio; optionally deliver `MidiNote` events |
+| `render(duration_seconds, *, midi=(), ...)` | Render an instrument's settings into an independent, latency-compensated audio array |
 | `parameters()` | Return parameter metadata/value dictionaries |
 | `set_parameter(parameter_id, value)` | Set a normalized finite value in `[0, 1]` |
 | `save_state()` | Return native state as bytes |
 | `load_state(state)` | Restore bytes into the same native class |
 | `snapshot()` | Return description, instance ID, bypass, and base64 state |
-| `clone(*, sample_rate=None, block_size=None, offline=True)` | Return an independent handle with copied settings |
+| `clone(*, sample_rate=None, block_size=None, channels=None, offline=True)` | Return an independent handle with copied settings and optional audio configuration overrides |
 | `reset()` | Reset processing history while preserving plugin settings |
 | `open_editor()` | Open/activate the worker's native plugin view |
 | `close_editor()` | Close only the native view |
@@ -72,8 +73,26 @@ change until the main thread refreshes/reconfigures the processor.
 `MidiNote(note, velocity=1.0, channel=0, sample_offset=0)` is an immutable event.
 Pitches are integers 0–127; channels are zero-based 0–15; velocity is normalized
 to 0–1, with zero meaning note-off. Offsets are nonnegative integers smaller than
-the current array's frame count. Events are sorted stably and translated into
+the current process array's frame count. In `render()`, note-offs may also be at
+the score's final frame boundary. Events are sorted stably and translated into
 their native processing blocks. See [instruments](instruments.md).
+
+The instrument rendering signature is:
+
+```text
+Plugin.render(duration_seconds, *, midi=(), sample_rate=None, block_size=None,
+              channels=None, tail_seconds=None, max_tail_seconds=30.0,
+              progress=None, cancel=None, tempo=120.0)
+```
+
+The body contains `round(duration_seconds * sample_rate)` frames. It releases held
+notes at the end and preserves the source instance's processing history. Omitted
+audio configuration uses the source's prepared values or 48000 Hz / 1024 frames /
+stereo. Explicit tails range from 0 to 30 seconds; `None` renders the entire
+`max_tail_seconds` window and trims trailing silence without shortening the body.
+Both render methods share the float progress callback (`0` through `1`, in the
+calling thread), cancellation event, and cleanup contracts. See
+[instrument rendering](instruments.md#high-level-offline-rendering).
 
 ## PluginChain
 

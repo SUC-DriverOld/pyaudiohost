@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import base64
 import math
+import threading
 import uuid
-from collections.abc import Iterable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
+from ._render import check_cancel, render_blocks
 from ._worker import Worker
 from .discovery import PluginDescription, plugin_format
-from .errors import UnsupportedFormatError
+from .errors import AudioHostError, UnsupportedFormatError
 from .midi import MidiNote, validate_notes
 
 
@@ -90,6 +93,7 @@ class Plugin:
         self.bypassed = False
         self._setup = None
         self._timing = {"latency": 0, "tail": 0}
+        self._render_lock = threading.Lock()
 
     @property
     def name(self):
@@ -218,8 +222,9 @@ class Plugin:
 
         Notes
         -----
-        Use PluginChain.render() for latency-compensated offline output. Processing
-        and IPC are synchronous and do not provide a hard real-time guarantee.
+        For latency-compensated offline output, use render() on instruments or
+        PluginChain.render() on effect chains. Processing and IPC are synchronous
+        and do not provide a hard real-time guarantee.
         """
         data = np.asarray(audio, dtype=np.float32)
         if data.ndim == 1:
@@ -259,6 +264,191 @@ class Plugin:
             self._timing = result["timing"]
             outputs.append(result["audio"])
         return np.concatenate(outputs, axis=1)
+
+    def render(
+        self,
+        duration_seconds: float,
+        *,
+        midi: Iterable[MidiNote] = (),
+        sample_rate: int | None = None,
+        block_size: int | None = None,
+        channels: int | None = None,
+        tail_seconds: float | None = None,
+        max_tail_seconds: float = 30.0,
+        progress: Callable[[float], None] | None = None,
+        cancel: threading.Event | None = None,
+        tempo: float = 120.0,
+    ) -> np.ndarray:
+        """Render an instrument's current settings through an independent copy.
+
+        Parameters
+        ----------
+        duration_seconds : float
+            Nonnegative finite score duration. The body contains
+            round(duration_seconds * sample_rate) frames.
+        midi : iterable of MidiNote, default ()
+            Notes at sample offsets relative to the score, at the rendered rate.
+            Note-ons must precede its end; note-offs may be exactly at the end.
+            Remaining held voices receive note-offs at that boundary. Events at
+            the same sample retain their input order.
+        sample_rate, block_size, channels : int, optional
+            Override this handle's configuration for the offline copy. Defaults
+            are its prepared values, or 48000 Hz, 1024 frames and stereo.
+        tail_seconds : float or None, default None
+            A finite value from 0 through 30 appends exactly that many seconds.
+            None renders max_tail_seconds after the body, then trims trailing
+            samples at or below absolute magnitude 1e-6, retaining the full body.
+        max_tail_seconds : float, default 30.0
+            Automatic tail search window, from 0 through 30 seconds. The entire
+            window is processed to preserve releases or echoes after silent gaps,
+            including when the plugin reports no tail. Ignored in explicit mode.
+        progress : callable, optional
+            Same convention as PluginChain.render(): 0 before snapshot/setup,
+            increasing fractions after processed blocks, 1 after the last block.
+            Executes synchronously in the caller's thread. Callback exceptions
+            propagate after the temporary instance closes.
+        cancel : threading.Event, optional
+            Checked before setup and between blocks. Cancellation raises
+            AudioHostError("Render cancelled"); no partial array is returned.
+        tempo : float, default 120.0
+            Positive finite transport tempo where supported by the plugin.
+
+        Returns
+        -------
+        numpy.ndarray
+            Mono/stereo float32 audio shaped (channels, frames), with reported
+            processing latency removed. File writing belongs to the application.
+
+        Raises
+        ------
+        ValueError, TypeError
+            Invalid duration, configuration, note schedule or callback.
+        AudioHostError
+            This handle is closed, bypassed, not an instrument, or already
+            rendering; processing fails, is cancelled, produces invalid samples,
+            or changes latency. Reported latency above 30 seconds is rejected.
+
+        Notes
+        -----
+        Current native settings are cloned once. The live instance's history and
+        editor are preserved. One render is allowed per handle. Native calls are
+        bounded by worker timeouts; cancellation cannot interrupt an in-flight
+        native operation. Run this blocking method off an application's GUI thread.
+        """
+        if self.closed:
+            raise AudioHostError("Plugin is closed")
+        if not self.description.is_instrument:
+            raise AudioHostError(
+                "Plugin.render() requires an instrument; use PluginChain.render() for effects"
+            )
+        if self.bypassed:
+            raise AudioHostError("Cannot render a bypassed instrument")
+        previous = self._setup or (48000, 1024, 2, False)
+        rate = previous[0] if sample_rate is None else sample_rate
+        block = previous[1] if block_size is None else block_size
+        channel_count = previous[2] if channels is None else channels
+        for name, value, low, high in (
+            ("sample_rate", rate, 8000, 192000),
+            ("block_size", block, 1, 8192),
+            ("channels", channel_count, 1, 2),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                raise ValueError(f"{name} must be an integer between {low} and {high}")
+        for name, value, maximum in (
+            ("duration_seconds", duration_seconds, math.inf),
+            ("max_tail_seconds", max_tail_seconds, 30),
+            ("tail_seconds", tail_seconds, 30),
+        ):
+            if name == "tail_seconds" and value is None:
+                continue
+            if (
+                not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0 <= value <= maximum
+            ):
+                raise ValueError(
+                    f"{name} must be a nonnegative finite duration"
+                    + (" of at most 30 seconds" if maximum == 30 else "")
+                )
+        if not isinstance(tempo, (int, float)) or not math.isfinite(tempo) or tempo <= 0:
+            raise ValueError("tempo must be positive and finite")
+        if progress is not None and not callable(progress):
+            raise TypeError("progress must be callable")
+        frames = round(duration_seconds * rate)
+        notes = validate_notes(midi, frames + 1, limit=None)
+        if any(note.velocity and note.sample_offset == frames for note in notes):
+            raise ValueError("MIDI note-on sample_offset must precede the score duration")
+        held = Counter()
+        for note in notes:
+            key = note.note, note.channel
+            if note.velocity:
+                held[key] += 1
+            elif held[key]:
+                held[key] -= 1
+        notes += tuple(
+            MidiNote(note, 0, channel, frames)
+            for (note, channel), count in sorted(held.items())
+            for _ in range(count)
+        )
+        if not self._render_lock.acquire(blocking=False):
+            raise AudioHostError("A render is already running for this plugin")
+        clone = None
+        try:
+            check_cancel(cancel)
+            if progress:
+                progress(0.0)
+            check_cancel(cancel)
+            clone = self.clone(
+                sample_rate=rate, block_size=block, channels=channel_count, offline=True
+            )
+            clone.bypassed = False
+            check_cancel(cancel)
+            latency = clone.latency_samples
+            if not 0 <= latency <= rate * 30:
+                raise AudioHostError(
+                    "Instrument processing latency exceeds 30 seconds or is invalid"
+                )
+            tail = round((max_tail_seconds if tail_seconds is None else tail_seconds) * rate)
+            cursor = 0
+
+            def process_block(position, count):
+                nonlocal cursor
+                start = cursor
+                while cursor < len(notes) and notes[cursor].sample_offset < position + count:
+                    cursor += 1
+                events = tuple(
+                    replace(note, sample_offset=note.sample_offset - position)
+                    for note in notes[start:cursor]
+                )
+                data = clone.process(
+                    np.zeros((channel_count, count), np.float32),
+                    position=position,
+                    tempo=tempo,
+                    midi=events,
+                )
+                if clone.latency_samples != latency:
+                    raise AudioHostError(
+                        "Plugin latency changed during render; retry with stable settings"
+                    )
+                return data
+
+            return render_blocks(
+                channels=channel_count,
+                block_size=block,
+                output_frames=frames + tail,
+                latency=latency,
+                process_block=process_block,
+                progress=progress,
+                cancel=cancel,
+                trim_tail_at=frames if tail_seconds is None else None,
+                minimum_frames=frames + 1 if notes and notes[-1].sample_offset == frames else 0,
+            )
+        finally:
+            try:
+                if clone is not None:
+                    clone.close()
+            finally:
+                self._render_lock.release()
 
     def parameters(self) -> list[dict]:
         """Read parameter metadata and current normalized values.
@@ -347,8 +537,8 @@ class Plugin:
             "state": base64.b64encode(self.save_state()).decode("ascii"),
         }
 
-    def clone(self, *, sample_rate=None, block_size=None, offline=True):
-        """Create an independent effect with a copy of the current settings.
+    def clone(self, *, sample_rate=None, block_size=None, channels=None, offline=True):
+        """Create an independent plugin with a copy of the current settings.
 
         Parameters
         ----------
@@ -357,6 +547,8 @@ class Plugin:
             or 48000 if this handle has not been prepared.
         block_size : int, optional
             Override the block size. Defaults to this handle's size, or 1024.
+        channels : int, optional
+            Override the channel count. Defaults to this handle's count, or two.
         offline : bool, default True
             Request offline mode for the new instance.
 
@@ -364,8 +556,8 @@ class Plugin:
         -------
         Plugin
             A new owned worker with its own ID and the same native class, state,
-            channel count, and bypass flag. Unprepared sources default to stereo.
-            The caller must close it or use its context manager.
+            and bypass flag, prepared with the selected audio configuration.
+            Unprepared sources default to stereo. Close it or use its context manager.
 
         Notes
         -----
@@ -378,7 +570,10 @@ class Plugin:
             clone.load_state(state)
             previous = self._setup or (48000, 1024, 2, False)
             clone.prepare(
-                sample_rate or previous[0], block_size or previous[1], previous[2], offline=offline
+                previous[0] if sample_rate is None else sample_rate,
+                previous[1] if block_size is None else block_size,
+                previous[2] if channels is None else channels,
+                offline=offline,
             )
             clone.bypassed = self.bypassed
             return clone
