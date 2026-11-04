@@ -204,7 +204,11 @@ def test_au_zero_input_instrument_configuration_and_midi_before_render():
     backend._input_callback = au.RENDER(lambda *args: 0)
     calls = []
     backend._set = lambda prop, value, scope=0, *args, **kwargs: calls.append(("set", prop, scope))
-    backend._get = lambda *args: au.U(0)
+    backend._get = lambda prop, ctype, scope=0, element=0: (
+        au.U(0 if scope == 1 else 1)
+        if prop == 11
+        else au.StreamFormat(48000, au.fourcc("lpcm"), 41, 4, 1, 4, 2, 32, 0)
+    )
     backend.timing = lambda: {"latency": 0, "tail": 0}
 
     def render(unit, flags, timestamp, bus, frames, buffers):
@@ -232,7 +236,11 @@ def test_au_mono_output_downmixes_a_stereo_only_instrument():
     backend.description = {"is_instrument": True}
     backend.prepared, backend.unit = False, None
     backend._input_callback = au.RENDER(lambda *args: 0)
-    backend._get = lambda *args: au.U(0)
+    backend._get = lambda prop, ctype, scope=0, element=0: (
+        au.U(0 if scope == 1 else 1)
+        if prop == 11
+        else au.StreamFormat(48000, au.fourcc("lpcm"), 41, 4, 1, 4, 2, 32, 0)
+    )
     backend.timing = lambda: {"latency": 0, "tail": 0}
     layouts = []
 

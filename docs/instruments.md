@@ -2,7 +2,9 @@
 
 `Plugin` supports VST2/VST3 instruments and registered macOS Audio Unit instruments.
 An instrument can have no audio inputs: give it a zero array and receive its
-generated mono/stereo float32 output. File I/O and output devices remain the
+generated float32 output. Main buses can have 1 through 64 channels, subject to
+plugin support. Instruments with separate outputs can use `process_buses()` and
+`render_buses()`; see [multichannel audio](multichannel.md). File I/O and output devices remain the
 application's responsibility.
 
 VSTi describes an instrument using the VST format. Its normal file extensions
@@ -110,7 +112,13 @@ Callback exceptions propagate, and temporary workers close on success, failure,
 or cancellation. One render may run per source handle at a time; closed,
 bypassed, and effect-only handles are rejected.
 
-The result is a `(channels, frames)` float32 array. File encoding remains the
+The result is a `(channels, frames)` float32 array. `output_bus=0` selects the main
+output by default; select another enabled index for its native channel width.
+`output_bus=None`, or `render_buses()`, returns `{bus_index: array}` for every enabled
+output, sharing progress and aligned frame counts. `input_buses` and `output_buses`
+can override the offline copy's inherited routing. See the
+[bus rendering example](multichannel.md#render-separate-instrument-outputs).
+File encoding remains the
 application's responsibility. The Tk piano example provides live playback;
 applications can call this rendering API independently of its interface.
 
@@ -141,7 +149,9 @@ available during a scan. The original `player.py` continues to list audio effect
 Note-on/off input is implemented for VST2, VST3, and AU. Controllers, sustain pedal,
 pressure, pitch bend, SysEx, and MIDI output are not implemented by this API.
 The example uses a mouse for single-note playing; this is not an external MIDI
-keyboard input application. Live output retains the native instrument's latency.
+keyboard input application. Its device stream remains stereo; the library's
+multichannel and separate-output APIs are available to user applications.
+Live output retains the native instrument's latency.
 
 macOS checks include DLSMusicDevice and Sylenth1 AU generating nonzero audio and
 releasing notes. A compiled VST3 fixture from the local reference Rust host

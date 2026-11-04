@@ -3,7 +3,7 @@
 ## Array contract
 
 Every processing method accepts audio in **`(channels, frames)`** order. The host
-supports one or two channels and converts input to contiguous NumPy `float32`.
+supports 1 through 64 channels and converts input to contiguous NumPy `float32`.
 A one-dimensional array is interpreted as mono and becomes shape `(1, frames)`.
 Outputs are always two-dimensional, even when input was one-dimensional.
 
@@ -13,8 +13,14 @@ before passing it to the host. The application owns file I/O, conversion of chan
 layouts, resampling, output devices, and saving.
 
 Preparation accepts integer sample rates from 8,000 through 192,000 Hz, block sizes
-from 1 through 8,192 frames, and a channel count of 1 or 2. Supplying a sample rate
+from 1 through 8,192 frames, and a channel count from 1 through 64. The plugin must
+support the requested channel configuration. Supplying a sample rate
 informs the plugin of the array's rate; it does not resample the array.
+
+`process()` and `PluginChain` use main bus 0. For surround layouts, different input
+and output widths, external sidechains, or several instrument outputs, see
+[multichannel audio](multichannel.md). Mono/stereo adaptation is retained; wider
+layouts require matching channel counts and are never silently truncated.
 
 ## A single effect
 
@@ -53,7 +59,7 @@ if __name__ == "__main__":
     ) as chain:
         blocks = []
         for start in range(0, audio.shape[1], 512):
-            blocks.append(chain.process(audio[:, start:start + 512]))
+            blocks.append(chain.process(audio[:, start : start + 512]))
         processed = np.concatenate(blocks, axis=1)
 ```
 

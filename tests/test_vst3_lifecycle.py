@@ -153,6 +153,26 @@ def test_declined_layout_adapts_to_fixed_mono_and_preserves_frames(native_effect
     assert sum(pointer == 200 and slot == 3 for pointer, slot, _ in native_effect.calls) == 2
 
 
+@pytest.mark.parametrize(
+    "inputs, outputs, expected",
+    [(1, 2, [[2, 4], [2, 4]]), (2, 1, [[1, 3], [1, 3]])],
+)
+def test_declined_layout_preserves_asymmetric_mono_stereo_adaptation(
+    native_effect, inputs, outputs, expected
+):
+    backend = native_effect.backend
+    native_effect.buses[0][0].channels = inputs
+    native_effect.buses[1][0].channels = outputs
+    native_effect.results[(200, 3)] = 1
+    backend.prepare(48000, 16, 2)
+    source = np.array([[1, 3], [3, 5]], np.float32)
+    np.testing.assert_array_equal(backend.process(source), expected)
+    # Explicit maps must still match every requested bus exactly.
+    with pytest.raises(AudioHostError, match="layout"):
+        backend.prepare(48000, 16, 2, input_buses={0: 2}, output_buses={0: 2})
+    assert not backend.prepared
+
+
 def test_layout_retry_reads_updated_bus_counts(native_effect):
     arrangements = []
 

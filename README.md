@@ -7,6 +7,7 @@ process, with audio processing independent of the editor event loop.
 - VST2 and VST3 effects on Windows, macOS, and Linux.
 - Audio Unit v2/v3 effects on macOS.
 - VST2/VST3 and macOS AU instruments with MIDI note-on/off input.
+- Multichannel audio and independent plugin buses, with layout negotiation.
 - Native editors for live adjustment, normalized parameters, and state snapshots.
 - Streaming processing and offline rendering with latency compensation,
   progress callbacks, and cancellation.
@@ -83,21 +84,15 @@ Load an instrument, open its native editor to select a sound, and hold or drag t
 piano keys to play through the default output device. See [instruments](docs/instruments.md)
 for the array/MIDI API and tested scope.
 
-User applications can also call `instrument.render(duration_seconds, midi=notes,
-progress=callback, ...)` to render an independent offline copy with automatic
-note release, latency compensation, tails, and cancellation. Its progress callback
-uses the same 0-to-1 convention as effect-chain rendering.
-
 ## Documentation
 
 Start with the [documentation index](docs/README.md) for the API reference, plugin
 discovery, editors, parameters/state, platform support, and troubleshooting.
+See [multichannel audio](docs/multichannel.md) for surround layouts, sidechains,
+and instruments with multiple output buses.
 
-Native integration has been tested locally on Windows x64 with FabFilter VST2/VST3
-effects and the Ozone 12 VST3 series. macOS Apple Silicon checks cover FabFilter
-Pro-C 2, Pro-Q 4, Pro-L 2, and Ozone 12 AU editor lifecycle, background Cocoa events,
-and worker Dock behavior. See [platform support](docs/platform-support.md) for the
-tested scope and remaining platform/format coverage.
+See [platform support](docs/platform-support.md) for native plugin verification
+and the remaining platform/format coverage.
 
 License: Apache-2.0. See [LICENSE](LICENSE) and
 [third-party notices](THIRD_PARTY_NOTICES.md).

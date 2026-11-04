@@ -6,8 +6,9 @@ are aliases of PluginChain. Discovery functions inspect installed plugins
 in isolated workers; AAX is available only through probe_aax().
 Pass MidiNote events to Plugin.process() to play an instrument into an array.
 
-Audio uses channel-first arrays with one or two channels. File I/O, audio
-devices, and playback are handled by the calling application. Close plugin
+Audio uses channel-first arrays with 1 through 64 channels. Plugin supports
+independent native buses; chains route main buses. File I/O, audio devices,
+and playback are handled by the calling application. Close plugin
 handles and chains explicitly or use their context managers. Protect code
 that creates workers with an ``if __name__ == "__main__":`` guard because
 workers use multiprocessing spawn.

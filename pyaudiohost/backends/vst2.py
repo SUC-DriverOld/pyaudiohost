@@ -9,8 +9,9 @@ from pathlib import Path
 
 import numpy as np
 
+from .._channels import adapt_channels, bus_config, requested_buses
 from ..errors import AudioHostError
-from ._common import F, I, P, bundle_binary, channel_pointers, stereo, text
+from ._common import F, I, P, bundle_binary, channel_pointers, text
 from ._window import NativeWindow
 
 
@@ -246,7 +247,68 @@ class VST2Backend:
             )
         raise AudioHostError("VST2 shell did not terminate its enumeration")
 
-    def prepare(self, sample_rate, block_size, channels=2, offline=False):
+    def audio_buses(self):
+        result = {}
+        for name, count in (
+            ("inputs", self.effect.contents.inputs),
+            ("outputs", self.effect.contents.outputs),
+        ):
+            if not 0 <= count <= 64:
+                raise AudioHostError("Invalid VST2 channel count")
+            enabled = getattr(self, "_active_inputs" if name == "inputs" else "_active_outputs", {})
+            result[name] = (
+                [
+                    {
+                        "index": 0,
+                        "name": name[:-1],
+                        "channels": count,
+                        "main": True,
+                        "arrangement": None,
+                        "active": 0 in enabled if self.prepared else None,
+                    }
+                ]
+                if count
+                else []
+            )
+        return result
+
+    def _configure_buses(self, channels, input_buses, output_buses):
+        effect = self.effect.contents
+        self._input_config = bus_config(input_buses)
+        self._output_config = bus_config(output_buses, output=True)
+        plans = [
+            requested_buses(self._input_config, [effect.inputs] if effect.inputs else [], channels),
+            requested_buses(self._output_config, [effect.outputs], channels),
+        ]
+        for config, actual, plan in (
+            (self._input_config, effect.inputs, plans[0]),
+            (self._output_config, effect.outputs, plans[1]),
+        ):
+            if not 0 <= actual <= 64:
+                raise AudioHostError("Invalid VST2 channel count")
+            if any(value["arrangement"] is not None for value in plan.values()):
+                raise AudioHostError("Explicit speaker masks are available for VST3 only")
+            if (
+                plan
+                and actual != plan[0]["channels"]
+                and not (config is None and actual in (1, 2) and channels in (1, 2))
+            ):
+                raise AudioHostError(
+                    f"VST2 exposes {effect.inputs} input and {effect.outputs} output pins; requested layout is unsupported"
+                )
+        self._active_inputs = {0: effect.inputs} if plans[0] else {}
+        self._active_outputs = {0: effect.outputs} if plans[1] else {}
+
+    def prepare(
+        self,
+        sample_rate,
+        block_size,
+        channels=2,
+        offline=False,
+        *,
+        input_buses=None,
+        output_buses=None,
+    ):
         if not self.effect.contents.process_replacing:
             raise AudioHostError("The VST2 effect has no float32 replacing processor")
         if self.prepared:
@@ -258,12 +320,21 @@ class VST2Backend:
             channels,
             offline,
         )
+        self.prepared = False
+        self._configure_buses(channels, input_buses, output_buses)
         self.time.sample_rate = sample_rate
         self.dispatch(10, option=sample_rate)
         self.dispatch(11, value=block_size)
         self.dispatch(77, value=0)
         self.dispatch(12, value=1)
         self.dispatch(71)
+        try:
+            self._configure_buses(channels, input_buses, output_buses)
+        except BaseException:
+            self.dispatch(72)
+            self.dispatch(12, value=0)
+            self.prepared = False
+            raise
         self.prepared = True
         return self.timing()
 
@@ -275,17 +346,31 @@ class VST2Backend:
         }
 
     def process(self, audio, position=0, playing=True, tempo=120.0, midi=()):
+        if 0 not in self._active_outputs:
+            raise AudioHostError("Main output bus is disabled; use process_buses()")
+        inputs = (
+            {0: adapt_channels(audio, self._active_inputs[0])} if 0 in self._active_inputs else {}
+        )
+        outputs = self.process_buses(inputs, audio.shape[1], position, playing, tempo, midi=midi)
+        return adapt_channels(outputs[0], self.channels)
+
+    def process_buses(self, audio, frames, position=0, playing=True, tempo=120.0, midi=()):
         if not self.prepared:
             raise AudioHostError("Prepare the VST2 effect before processing")
-        frames = audio.shape[1]
-        if frames > self.block_size:
+        if not 0 <= frames <= self.block_size:
             raise AudioHostError("Audio block exceeds prepared block size")
         effect = self.effect.contents
+        if not 0 <= effect.inputs <= 64 or not 1 <= effect.outputs <= 64:
+            raise AudioHostError("Invalid VST2 channel count")
+        if effect.inputs != self._active_inputs.get(
+            0, effect.inputs
+        ) or effect.outputs != self._active_outputs.get(0, effect.outputs):
+            raise AudioHostError("VST2 pin layout changed; call prepare() again")
         inputs = np.zeros((effect.inputs, frames), np.float32)
-        if effect.inputs == 1:
-            inputs[0] = audio.mean(axis=0)
-        elif effect.inputs >= 2:
-            inputs[:2] = stereo(audio)
+        if 0 in audio:
+            if 0 not in self._active_inputs or audio[0].shape != inputs.shape:
+                raise AudioHostError("VST2 input does not match its configured pin layout")
+            inputs[:] = audio[0]
         outputs = np.zeros((effect.outputs, frames), np.float32)
         input_pointers, output_pointers = channel_pointers(inputs), channel_pointers(outputs)
         self.time.position = position
@@ -297,7 +382,7 @@ class VST2Backend:
             events, _keepalive = midi_events(midi)
             self.dispatch(25, pointer=C.byref(events))
         effect.process_replacing(self.effect, input_pointers, output_pointers, frames)
-        return stereo(outputs) if self.channels == 2 else outputs[:1].copy()
+        return {0: outputs}
 
     def parameters(self):
         result = []
@@ -352,7 +437,14 @@ class VST2Backend:
 
     def reset(self):
         if self.prepared:
-            self.prepare(self.sample_rate, self.block_size, self.channels, self.offline)
+            self.prepare(
+                self.sample_rate,
+                self.block_size,
+                self.channels,
+                self.offline,
+                input_buses=self._input_config,
+                output_buses=self._output_config,
+            )
 
     def open_editor(self):
         if self.window:

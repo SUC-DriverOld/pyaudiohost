@@ -51,15 +51,18 @@ in seconds. AAX loading is rejected; use `probe_aax()` instead.
 
 | Method | Behavior |
 | --- | --- |
-| `prepare(sample_rate=48000, block_size=1024, channels=2, *, offline=False)` | Configure processing; returns the handle |
+| `prepare(sample_rate=48000, block_size=1024, channels=2, *, offline=False, input_buses=None, output_buses=None)` | Negotiate channels and enabled buses; returns the handle |
+| `audio_buses()` | Query current native bus indices, widths, speaker masks, and activation |
 | `process(audio, sample_rate=None, *, position=0, playing=True, tempo=120.0, midi=())` | Return `(channels, frames)` float32 audio; optionally deliver `MidiNote` events |
+| `process_buses(audio=None, *, frames=None, position=0, playing=True, tempo=120.0, midi=())` | Process independent inputs and return `{output_bus: array}` |
 | `render(duration_seconds, *, midi=(), ...)` | Render an instrument's settings into an independent, latency-compensated audio array |
+| `render_buses(duration_seconds, **kwargs)` | Render every enabled instrument output together; accepts `render()` options except `output_bus` |
 | `parameters()` | Return parameter metadata/value dictionaries |
 | `set_parameter(parameter_id, value)` | Set a normalized finite value in `[0, 1]` |
 | `save_state()` | Return native state as bytes |
 | `load_state(state)` | Restore bytes into the same native class |
 | `snapshot()` | Return description, instance ID, bypass, and base64 state |
-| `clone(*, sample_rate=None, block_size=None, channels=None, offline=True)` | Return an independent handle with copied settings and optional audio configuration overrides |
+| `clone(*, sample_rate=None, block_size=None, channels=None, offline=True, input_buses=None, output_buses=None)` | Return an independent handle with copied settings and inherited or overridden bus configuration |
 | `reset()` | Reset processing history while preserving plugin settings |
 | `open_editor()` | Open/activate the worker's native plugin view |
 | `close_editor()` | Close only the native view |
@@ -69,6 +72,14 @@ Properties: `name`, `description`, `id` (instance UUID string), `bypassed` (muta
 `closed`, `latency_samples`, `tail_samples`, and `editor_is_open`. Timing properties
 report the worker's latest native timing information. They may briefly lag a GUI
 change until the main thread refreshes/reconfigures the processor.
+
+Audio arrays have 1 through 64 channels. Bus maps select native indices, for
+example `input_buses={0: 6, 1: 2}` and `output_buses={0: 6}`. Values can also be
+`{"channels": 6, "arrangement": 0x3f}` for an explicit VST3 speaker mask. Each
+direction permits up to 64 enabled channels in total; indices range from 0 to 31.
+`process()` uses the main bus, while `process_buses()` preserves each bus's native
+width. Omitted input arrays receive silence; supply `frames` when no arrays are
+given. See [multichannel audio](multichannel.md) for negotiation and format limits.
 
 `MidiNote(note, velocity=1.0, channel=0, sample_offset=0)` is an immutable event.
 Pitches are integers 0–127; channels are zero-based 0–15; velocity is normalized
@@ -82,7 +93,8 @@ The instrument rendering signature is:
 ```text
 Plugin.render(duration_seconds, *, midi=(), sample_rate=None, block_size=None,
               channels=None, tail_seconds=None, max_tail_seconds=30.0,
-              progress=None, cancel=None, tempo=120.0)
+              progress=None, cancel=None, tempo=120.0, input_buses=None,
+              output_buses=None, output_bus=0)
 ```
 
 The body contains `round(duration_seconds * sample_rate)` frames. It releases held
@@ -93,6 +105,11 @@ stereo. Explicit tails range from 0 to 30 seconds; `None` renders the entire
 Both render methods share the float progress callback (`0` through `1`, in the
 calling thread), cancellation event, and cleanup contracts. See
 [instrument rendering](instruments.md#high-level-offline-rendering).
+
+`output_bus` selects an enabled output. `None` returns a dictionary containing all
+enabled buses with native widths and aligned frame counts, as does `render_buses()`.
+Bus maps default to the live handle's routing. They affect only the offline copy.
+All outputs share one progress/cancellation stream and common tail trimming.
 
 ## PluginChain
 
@@ -122,6 +139,10 @@ descriptions create owned handles; existing handles are borrowed.
 Configuration attributes: `sample_rate`, `block_size`, and `channels`. Use
 `prepare()` to change them rather than assigning them directly. The chain supports
 context management.
+
+The chain supports 1 through 64 channels on its main path. It does not route
+sidechains or independent auxiliary outputs; use individual `Plugin` bus methods
+for those connections.
 
 `progress` is a synchronous callable receiving a fraction from 0 through 1;
 `cancel` is a `threading.Event`. See [rendering](rendering.md) for their full

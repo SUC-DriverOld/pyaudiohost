@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import base64
+import copy
 import math
 import threading
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
+from ._channels import adapt_channels, audio_array, bus_config, channel_count
 from ._render import check_cancel, render_blocks
 from ._worker import Worker
 from .discovery import PluginDescription, plugin_format
@@ -94,6 +96,8 @@ class Plugin:
         self._setup = None
         self._timing = {"latency": 0, "tail": 0}
         self._render_lock = threading.Lock()
+        self._bus_config = (None, None)
+        self._audio_layout = None
 
     @property
     def name(self):
@@ -112,8 +116,10 @@ class Plugin:
         channels: int = 2,
         *,
         offline: bool = False,
+        input_buses=None,
+        output_buses=None,
     ):
-        """Configure the effect for mono or stereo processing.
+        """Negotiate the plugin's channel layout and enable selected audio buses.
 
         Parameters
         ----------
@@ -122,9 +128,18 @@ class Plugin:
         block_size : int, default 1024
             Maximum processing block size in frames, from 1 through 8192.
         channels : int, default 2
-            Channel count: 1 for mono or 2 for stereo.
+            Default main-bus channel count, from 1 through 64. The plugin must
+            support the requested layout. Legacy mono/stereo adaptation remains
+            available when explicit bus maps are omitted.
         offline : bool, default False
             Request offline processing mode where the format supports it.
+        input_buses, output_buses : mapping, optional
+            Enabled native bus indices mapped to channel counts, for example
+            {0: 6, 1: 2}. Values can also be dictionaries with channels and an
+            optional VST3 arrangement speaker mask. Omitted maps select main bus
+            0 at the channels argument's width, if present. An empty input map supplies
+            silence to all native inputs. At least one output is required.
+            Each direction supports at most 64 enabled channels in total.
 
         Returns
         -------
@@ -141,17 +156,39 @@ class Plugin:
         Notes
         -----
         Reconfiguration can reset native processing history. Parameter settings
-        remain managed by the plugin.
+        remain managed by the plugin. Call audio_buses() to inspect the negotiated
+        layout. Use process_buses() for separate inputs/outputs or asymmetric widths.
         """
         if not isinstance(sample_rate, int) or not 8000 <= sample_rate <= 192000:
             raise ValueError("sample_rate must be an integer between 8000 and 192000")
         if not isinstance(block_size, int) or not 1 <= block_size <= 8192:
             raise ValueError("block_size must be an integer between 1 and 8192")
-        if channels not in (1, 2):
-            raise ValueError("Only mono and stereo processing are supported")
-        self._timing = self._worker.request("prepare", sample_rate, block_size, channels, offline)
+        channel_count(channels)
+        inputs, outputs = bus_config(input_buses), bus_config(output_buses, output=True)
+        options = {}
+        if inputs is not None:
+            options["input_buses"] = inputs
+        if outputs is not None:
+            options["output_buses"] = outputs
+        self._timing = self._worker.request(
+            "prepare", sample_rate, block_size, channels, offline, **options
+        )
         self._setup = (sample_rate, block_size, channels, offline)
+        self._bus_config = (inputs, outputs)
+        self._audio_layout = self._timing.pop("buses", None)
         return self
+
+    def audio_buses(self) -> dict:
+        """Query native input/output buses, channel counts, layouts and activation.
+
+        Available before and after prepare(). Lists use native zero-based bus
+        indices. VST3 arrangement masks describe speaker positions. AU also
+        reports supported input/output channel pairs when available. Configuration
+        is negotiated by prepare(); this query alone does not activate buses.
+        """
+        layout = self._worker.request("audio_buses")
+        self._audio_layout = copy.deepcopy(layout)
+        return layout
 
     @property
     def latency_samples(self):
@@ -173,6 +210,24 @@ class Plugin:
         self._timing = self._worker.request("timing")
         return int(self._timing["tail"])
 
+    def _bus_options(self, channels=None, input_buses=None, output_buses=None):
+        previous = self._setup or (48000, 1024, 2, False)
+        inherited = getattr(self, "_bus_config", (None, None))
+        inputs = copy.deepcopy(inherited[0] if input_buses is None else bus_config(input_buses))
+        outputs = copy.deepcopy(
+            inherited[1] if output_buses is None else bus_config(output_buses, output=True)
+        )
+        if channels is not None and channels != previous[2]:
+            for config, explicit in ((inputs, input_buses), (outputs, output_buses)):
+                if explicit is None and config is not None and 0 in config:
+                    config[0] = {"channels": channels, "arrangement": None}
+        bus_options = {}
+        if inputs is not None:
+            bus_options["input_buses"] = inputs
+        if outputs is not None:
+            bus_options["output_buses"] = outputs
+        return bus_options
+
     def process(
         self,
         audio: np.ndarray,
@@ -188,7 +243,7 @@ class Plugin:
         Parameters
         ----------
         audio : numpy.ndarray
-            Finite samples shaped ``(channels, frames)`` with one or two channels.
+            Finite samples shaped ``(channels, frames)`` with 1 through 64 channels.
             A one-dimensional input is treated as mono. Samples are converted to
             contiguous float32 without modifying the caller's array.
         sample_rate : int, optional
@@ -224,22 +279,23 @@ class Plugin:
         -----
         For latency-compensated offline output, use render() on instruments or
         PluginChain.render() on effect chains. Processing and IPC are synchronous
-        and do not provide a hard real-time guarantee.
+        and do not provide a hard real-time guarantee. This method uses main bus
+        0; use process_buses() for auxiliary buses or different input/output widths.
+        Surround channels are never silently truncated or downmixed.
         """
-        data = np.asarray(audio, dtype=np.float32)
-        if data.ndim == 1:
-            data = data[None, :]
-        if data.ndim != 2 or data.shape[0] not in (1, 2):
-            raise ValueError("audio must have shape (channels, frames), with one or two channels")
-        if not np.isfinite(data).all():
-            raise ValueError("Audio samples must be finite")
+        data = audio_array(audio)
         notes = validate_notes(midi, data.shape[1])
         data = np.ascontiguousarray(data)
         rate = (
             sample_rate if sample_rate is not None else (self._setup[0] if self._setup else 48000)
         )
         if self._setup is None or self._setup[0] != rate or self._setup[2] != len(data):
-            self.prepare(rate, min(max(data.shape[1], 1024), 8192), len(data))
+            self.prepare(
+                rate,
+                min(max(data.shape[1], 1024), 8192),
+                len(data),
+                **self._bus_options(channels=len(data)),
+            )
         if self.bypassed or data.shape[1] == 0:
             if notes:
                 raise ValueError("Cannot deliver MIDI notes to a bypassed plugin")
@@ -265,6 +321,83 @@ class Plugin:
             outputs.append(result["audio"])
         return np.concatenate(outputs, axis=1)
 
+    def process_buses(
+        self, audio=None, *, frames=None, position=0, playing=True, tempo=120.0, midi=()
+    ):
+        """Process active buses independently and return {output_bus: audio_array}.
+
+        Configure buses with prepare(input_buses=..., output_buses=...). audio maps
+        enabled input indices to finite float32-compatible arrays, each shaped
+        (native_channels, frames). All inputs must have the same frame count.
+        Omitted inputs receive silence. Supply a nonnegative frames value for
+        instruments or when every input is omitted; otherwise it can be inferred.
+        Long inputs are split automatically and MIDI offsets follow each block.
+        Mono/stereo conversion belongs to process(); this method keeps each bus's
+        negotiated channel order and width exactly.
+
+        position, playing, tempo and midi follow process() conventions. Returned
+        arrays contain exactly the requested frame count and retain native latency.
+        Bypassed processing copies matching input buses and silences other outputs;
+        MIDI delivery to bypassed plugins is rejected. Invalid maps/shapes raise
+        ValueError; native failures or a changed output layout raise AudioHostError.
+        """
+        if self._setup is None:
+            self.prepare()
+        layout = self._audio_layout or self.audio_buses()
+        inputs = {bus["index"]: bus["channels"] for bus in layout["inputs"] if bus["active"]}
+        outputs = {bus["index"]: bus["channels"] for bus in layout["outputs"] if bus["active"]}
+        if audio is not None and not isinstance(audio, Mapping):
+            raise TypeError("audio must map input bus indices to arrays")
+        data = {}
+        for index, value in (audio or {}).items():
+            if isinstance(index, bool) or not isinstance(index, int) or index not in inputs:
+                raise ValueError(f"Input bus {index!r} is not enabled")
+            value = audio_array(value)
+            if value.shape[0] != inputs[index]:
+                raise ValueError(f"Input bus {index} requires {inputs[index]} channels")
+            if frames is None:
+                frames = value.shape[1]
+            if value.shape[1] != frames:
+                raise ValueError("Every input bus must have the same frame count")
+            data[index] = value
+        if isinstance(frames, bool) or not isinstance(frames, int) or frames < 0:
+            raise ValueError("frames must be a nonnegative integer when no input is supplied")
+        notes = validate_notes(midi, frames)
+        if self.bypassed and notes:
+            raise ValueError("Cannot deliver MIDI notes to a bypassed plugin")
+        if self.bypassed or frames == 0:
+            return {
+                index: data[index].copy()
+                if index in data and data[index].shape[0] == width
+                else np.zeros((width, frames), np.float32)
+                for index, width in outputs.items()
+            }
+        chunks = {index: [] for index in outputs}
+        for start in range(0, frames, self._setup[1]):
+            end = min(frames, start + self._setup[1])
+            events = tuple(
+                replace(note, sample_offset=note.sample_offset - start)
+                for note in notes
+                if start <= note.sample_offset < end
+            )
+            result = self._worker.request(
+                "process_buses",
+                {index: value[:, start:end] for index, value in data.items()},
+                end - start,
+                position + start,
+                playing,
+                tempo,
+                midi=events,
+            )
+            self._timing = result["timing"]
+            if result["audio"].keys() != outputs.keys():
+                raise AudioHostError("Plugin bus layout changed; call prepare() again")
+            for index, value in result["audio"].items():
+                if value.shape != (outputs[index], end - start):
+                    raise AudioHostError("Plugin bus channel count changed; call prepare() again")
+                chunks[index].append(value)
+        return {index: np.concatenate(values, axis=1) for index, values in chunks.items()}
+
     def render(
         self,
         duration_seconds: float,
@@ -278,7 +411,10 @@ class Plugin:
         progress: Callable[[float], None] | None = None,
         cancel: threading.Event | None = None,
         tempo: float = 120.0,
-    ) -> np.ndarray:
+        input_buses=None,
+        output_buses=None,
+        output_bus: int | None = 0,
+    ) -> np.ndarray | dict[int, np.ndarray]:
         """Render an instrument's current settings through an independent copy.
 
         Parameters
@@ -294,6 +430,7 @@ class Plugin:
         sample_rate, block_size, channels : int, optional
             Override this handle's configuration for the offline copy. Defaults
             are its prepared values, or 48000 Hz, 1024 frames and stereo.
+            channels accepts 1 through 64; the plugin must support the layout.
         tail_seconds : float or None, default None
             A finite value from 0 through 30 appends exactly that many seconds.
             None renders max_tail_seconds after the body, then trims trailing
@@ -312,12 +449,22 @@ class Plugin:
             AudioHostError("Render cancelled"); no partial array is returned.
         tempo : float, default 120.0
             Positive finite transport tempo where supported by the plugin.
+        input_buses, output_buses : mapping, optional
+            Bus configuration overrides following prepare() conventions. Omitted
+            maps inherit this handle's configuration. All enabled inputs receive
+            silence. Only the offline copy is reconfigured.
+        output_bus : int or None, default 0
+            Select an enabled output bus. None returns all enabled buses together,
+            sharing one progress stream, latency compensation and tail trimming.
 
         Returns
         -------
-        numpy.ndarray
-            Mono/stereo float32 audio shaped (channels, frames), with reported
-            processing latency removed. File writing belongs to the application.
+        numpy.ndarray or dict of int to numpy.ndarray
+            Float32 audio shaped (channels, frames), with reported processing
+            latency removed. Main-bus mono/stereo adaptation is retained; other
+            selected outputs use their native widths. With output_bus=None, the
+            dictionary preserves every bus's native width and aligned frame count.
+            File writing belongs to the application.
 
         Raises
         ------
@@ -350,7 +497,7 @@ class Plugin:
         for name, value, low, high in (
             ("sample_rate", rate, 8000, 192000),
             ("block_size", block, 1, 8192),
-            ("channels", channel_count, 1, 2),
+            ("channels", channel_count, 1, 64),
         ):
             if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
                 raise ValueError(f"{name} must be an integer between {low} and {high}")
@@ -374,6 +521,16 @@ class Plugin:
             raise ValueError("tempo must be positive and finite")
         if progress is not None and not callable(progress):
             raise TypeError("progress must be callable")
+        if output_bus is not None and (
+            isinstance(output_bus, bool)
+            or not isinstance(output_bus, int)
+            or not 0 <= output_bus < 32
+        ):
+            raise ValueError(
+                "output_bus must be a bus index between 0 and 31, or None for all outputs"
+            )
+        inputs = bus_config(input_buses)
+        outputs = bus_config(output_buses, output=True)
         frames = round(duration_seconds * rate)
         notes = validate_notes(midi, frames + 1, limit=None)
         if any(note.velocity and note.sample_offset == frames for note in notes):
@@ -398,11 +555,32 @@ class Plugin:
             if progress:
                 progress(0.0)
             check_cancel(cancel)
+            bus_options = {}
+            if inputs is not None:
+                bus_options["input_buses"] = inputs
+            if outputs is not None:
+                bus_options["output_buses"] = outputs
             clone = self.clone(
-                sample_rate=rate, block_size=block, channels=channel_count, offline=True
+                sample_rate=rate,
+                block_size=block,
+                channels=channel_count,
+                offline=True,
+                **bus_options,
             )
             clone.bypassed = False
             check_cancel(cancel)
+            layout = clone.audio_buses()
+            widths = {bus["index"]: bus["channels"] for bus in layout["outputs"] if bus["active"]}
+            if output_bus is not None and output_bus not in widths:
+                raise AudioHostError(f"Output bus {output_bus} is not enabled")
+            mono_stereo = output_bus == 0 and channel_count <= 2 and widths[0] <= 2
+            rendered_channels = (
+                sum(widths.values())
+                if output_bus is None
+                else channel_count
+                if mono_stereo
+                else widths[output_bus]
+            )
             latency = clone.latency_samples
             if not 0 <= latency <= rate * 30:
                 raise AudioHostError(
@@ -420,20 +598,24 @@ class Plugin:
                     replace(note, sample_offset=note.sample_offset - position)
                     for note in notes[start:cursor]
                 )
-                data = clone.process(
-                    np.zeros((channel_count, count), np.float32),
-                    position=position,
-                    tempo=tempo,
-                    midi=events,
+                buses = clone.process_buses(
+                    frames=count, position=position, tempo=tempo, midi=events
                 )
+                data = (
+                    np.concatenate([buses[index] for index in widths], axis=0)
+                    if output_bus is None
+                    else buses[output_bus]
+                )
+                if mono_stereo:
+                    data = adapt_channels(data, channel_count)
                 if clone.latency_samples != latency:
                     raise AudioHostError(
                         "Plugin latency changed during render; retry with stable settings"
                     )
                 return data
 
-            return render_blocks(
-                channels=channel_count,
+            rendered = render_blocks(
+                channels=rendered_channels,
                 block_size=block,
                 output_frames=frames + tail,
                 latency=latency,
@@ -443,12 +625,29 @@ class Plugin:
                 trim_tail_at=frames if tail_seconds is None else None,
                 minimum_frames=frames + 1 if notes and notes[-1].sample_offset == frames else 0,
             )
+            if output_bus is not None:
+                return rendered
+            result, offset = {}, 0
+            for index, width in widths.items():
+                result[index] = rendered[offset : offset + width]
+                offset += width
+            return result
         finally:
             try:
                 if clone is not None:
                     clone.close()
             finally:
                 self._render_lock.release()
+
+    def render_buses(self, duration_seconds: float, **kwargs) -> dict[int, np.ndarray]:
+        """Render all enabled instrument outputs together as {bus_index: array}.
+
+        Accepts render() options except output_bus. Bus configuration is inherited
+        from prepare() or supplied through input_buses/output_buses. Every output
+        shares note timing, latency compensation, tail length, progress and cancel.
+        Arrays preserve each bus's native width; no mono/stereo conversion is applied.
+        """
+        return self.render(duration_seconds, output_bus=None, **kwargs)
 
     def parameters(self) -> list[dict]:
         """Read parameter metadata and current normalized values.
@@ -537,7 +736,16 @@ class Plugin:
             "state": base64.b64encode(self.save_state()).decode("ascii"),
         }
 
-    def clone(self, *, sample_rate=None, block_size=None, channels=None, offline=True):
+    def clone(
+        self,
+        *,
+        sample_rate=None,
+        block_size=None,
+        channels=None,
+        offline=True,
+        input_buses=None,
+        output_buses=None,
+    ):
         """Create an independent plugin with a copy of the current settings.
 
         Parameters
@@ -548,9 +756,14 @@ class Plugin:
         block_size : int, optional
             Override the block size. Defaults to this handle's size, or 1024.
         channels : int, optional
-            Override the channel count. Defaults to this handle's count, or two.
+            Override the default main-bus count with an integer from 1 through 64.
+            Defaults to this handle's count, or two.
         offline : bool, default True
             Request offline mode for the new instance.
+        input_buses, output_buses : mapping, optional
+            Override enabled buses using prepare() conventions. Omitted maps
+            inherit this handle's configuration. Changing channels also updates
+            inherited main-bus widths and clears their old speaker masks.
 
         Returns
         -------
@@ -569,11 +782,13 @@ class Plugin:
         try:
             clone.load_state(state)
             previous = self._setup or (48000, 1024, 2, False)
+            bus_options = self._bus_options(channels, input_buses, output_buses)
             clone.prepare(
                 previous[0] if sample_rate is None else sample_rate,
                 previous[1] if block_size is None else block_size,
                 previous[2] if channels is None else channels,
                 offline=offline,
+                **bus_options,
             )
             clone.bypassed = self.bypassed
             return clone

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .._channels import adapt_channels, bus_config, requested_buses
 from ..errors import AudioHostError
 from ._com import (
     IDS,
@@ -24,7 +25,7 @@ from ._com import (
     query,
     release,
 )
-from ._common import D, I, P, U, bundle_binary, channel_pointers, check, stereo, text, utf16
+from ._common import D, I, P, U, bundle_binary, channel_pointers, check, text, utf16
 from ._vst3_events import EventList
 from ._window import NativeWindow, Rect
 
@@ -393,12 +394,48 @@ class VST3Backend:
             )
             if not 0 <= info.channels <= 64:
                 raise AudioHostError("Invalid VST3 bus channel count")
-            if not 0 <= info.channels <= 64:
-                raise AudioHostError("Invalid VST3 bus channel count")
             result.append(info)
         return result
 
-    def prepare(self, sample_rate, block_size, channels=2, offline=False):
+    def _arrangement(self, direction, index):
+        value = C.c_uint64()
+        result = call(
+            self.processor, 4, I, (I, I, C.POINTER(C.c_uint64)), (direction, index, C.byref(value))
+        )
+        return value.value if result == 0 and value.value else None
+
+    def audio_buses(self):
+        result = {}
+        for direction, name in ((0, "inputs"), (1, "outputs")):
+            enabled = getattr(self, "_active_inputs" if direction == 0 else "_active_outputs", {})
+            result[name] = []
+            for index, info in enumerate(self._bus_info(direction)):
+                arrangement = self._arrangement(direction, index)
+                if arrangement is not None and arrangement.bit_count() != info.channels:
+                    arrangement = None
+                result[name].append(
+                    {
+                        "index": index,
+                        "name": utf16(info.name) or f"{name[:-1]} {index}",
+                        "channels": info.channels,
+                        "main": info.type == 0,
+                        "arrangement": arrangement,
+                        "active": index in enabled if self.prepared else None,
+                    }
+                )
+        return result
+
+    def prepare(
+        self,
+        sample_rate,
+        block_size,
+        channels=2,
+        offline=False,
+        *,
+        input_buses=None,
+        output_buses=None,
+    ):
+        inputs, outputs = bus_config(input_buses), bus_config(output_buses, output=True)
         self._deactivate()
         self.sample_rate, self.block_size, self.channels, self.offline = (
             sample_rate,
@@ -406,26 +443,41 @@ class VST3Backend:
             channels,
             offline,
         )
+        self._input_config, self._output_config = inputs, outputs
         check(call(self.processor, 5, I, (I,), (0,)), "VST3 float32 processing")
         ins, outs = self._bus_info(0), self._bus_info(1)
-        for main_channels in dict.fromkeys((channels, 1)):
+        defaults = {1: 1 << 19, 2: 3, 3: 7, 4: 0x33, 5: 0x37, 6: 0x3F, 7: 0x637, 8: 0x63F}
+        choices = (
+            dict.fromkeys((channels, 1, 2))
+            if channels <= 2 and (inputs is None or outputs is None)
+            else (channels,)
+        )
+        accepted = False
+        for main_channels in choices:
+            desired = [
+                requested_buses(inputs, ins, main_channels),
+                requested_buses(outputs, outs, main_channels),
+            ]
             arrangements = []
             for direction, buses in ((0, ins), (1, outs)):
-                values = []
+                masks = []
                 for index, info in enumerate(buses):
-                    current = C.c_uint64()
-                    call(
-                        self.processor,
-                        4,
-                        I,
-                        (I, I, C.POINTER(C.c_uint64)),
-                        (direction, index, C.byref(current)),
-                    )
-                    value = current.value or (
-                        3 if info.channels == 2 else 1 << 19 if info.channels == 1 else 0
-                    )
-                    values.append((3 if main_channels == 2 else 1 << 19) if index == 0 else value)
-                arrangements.append((C.c_uint64 * len(values))(*values))
+                    layout = desired[direction].get(index)
+                    current = self._arrangement(direction, index)
+                    count = layout["channels"] if layout else info.channels
+                    mask = layout.get("arrangement") if layout else None
+                    if mask is None:
+                        mask = (
+                            current
+                            if current is not None and current.bit_count() == count
+                            else defaults.get(count)
+                        )
+                    if mask is None and count:
+                        raise AudioHostError(
+                            f"VST3 bus {index} needs an explicit speaker arrangement for {count} channels"
+                        )
+                    masks.append(mask or 0)
+                arrangements.append((C.c_uint64 * len(masks))(*masks))
             code = call(
                 self.processor,
                 3,
@@ -433,23 +485,48 @@ class VST3Backend:
                 (P, I, P, I),
                 (arrangements[0] if ins else None, len(ins), arrangements[1], len(outs)),
             )
-            # kResultFalse declines the requested layout, but the SDK allows the
-            # plugin to keep or select another layout. Read back actual buses
-            # before retrying; their counts and channels may have changed.
             check(code, "VST3 setBusArrangements", allowed=(1,))
             ins, outs = self._bus_info(0), self._bus_info(1)
-            if code == 0 or (
-                (not ins or ins[0].channels == channels) and outs[0].channels == channels
-            ):
+            accepted = all(
+                index < len(buses)
+                and (
+                    buses[index].channels == layout["channels"]
+                    or (
+                        config is None
+                        and index == 0
+                        and channels <= 2
+                        and main_channels != channels
+                        and buses[index].channels in (1, 2)
+                    )
+                )
+                and (
+                    layout["arrangement"] is None
+                    or self._arrangement(direction, index) == layout["arrangement"]
+                )
+                for direction, buses, config in ((0, ins, inputs), (1, outs, outputs))
+                for index, layout in desired[direction].items()
+            )
+            if accepted:
                 break
-        # The processor adapts mono/stereo main buses to the public channel count.
-        # A declined arrangement is usable only when the resulting buses fit it.
+        if not accepted:
+            raise AudioHostError(
+                "VST3 rejected the requested channel/bus layout (mono/stereo main bus fallback applies only to mono/stereo requests)"
+            )
         self._in_info, self._out_info = ins, outs
-        if (ins and ins[0].channels not in (1, 2)) or outs[0].channels not in (1, 2):
-            raise AudioHostError("The VST3 effect does not support a mono/stereo main bus")
-        for direction, buses in ((0, self._in_info), (1, self._out_info)):
+        self._active_inputs = {index: ins[index].channels for index in desired[0]}
+        self._active_outputs = {index: outs[index].channels for index in desired[1]}
+        for direction, buses in ((0, ins), (1, outs)):
             for index, info in enumerate(buses):
-                call(self.component, 10, I, (I, I, I, C.c_uint8), (0, direction, index, index == 0))
+                check(
+                    call(
+                        self.component,
+                        10,
+                        I,
+                        (I, I, I, C.c_uint8),
+                        (0, direction, index, index in desired[direction]),
+                    ),
+                    "VST3 activate audio bus",
+                )
             event_count = call(self.component, 7, I, (I, I), (1, direction))
             if direction == 0:
                 self._event_inputs = event_count
@@ -468,8 +545,6 @@ class VST3Backend:
         )
         check(call(self.component, 11, I, (C.c_uint8,), (1,)), "VST3 setActive")
         self.active = True
-        # The SDK default returns kNotImplemented; iZotope effects use this path.
-        # Only this optional notification accepts these non-success results.
         check(
             call(self.processor, 8, I, (C.c_uint8,), (1,)),
             "VST3 setProcessing",
@@ -494,35 +569,45 @@ class VST3Backend:
         }
 
     def process(self, audio, position=0, playing=True, tempo=120.0, midi=()):
-        if not self.prepared:
-            raise AudioHostError("Prepare the plugin before processing")
-        frames = audio.shape[1]
-        if frames > self.block_size:
-            raise AudioHostError("Audio block exceeds the prepared block size")
+        if 0 not in self._active_outputs:
+            raise AudioHostError("Main output bus is disabled; use process_buses()")
+        inputs = (
+            {0: adapt_channels(audio, self._active_inputs[0])} if 0 in self._active_inputs else {}
+        )
+        outputs = self.process_buses(inputs, audio.shape[1], position, playing, tempo, midi=midi)
+        return adapt_channels(outputs[0], self.channels)
+
+    def process_buses(self, audio, frames, position=0, playing=True, tempo=120.0, midi=()):
+        if not self.prepared or not 0 <= frames <= self.block_size:
+            raise AudioHostError("The VST3 plugin is not prepared for this block size")
         events = None
         if midi:
             if not self._event_inputs:
                 raise AudioHostError("This VST3 plugin has no MIDI event input bus")
             events = EventList(midi, position, self.sample_rate, tempo)
-        input_data, output_data, keepalive = [], [], []
+        keepalive, input_data, output_data, outputs = [], [], [], {}
         for index, info in enumerate(self._in_info):
-            count = max(0, info.channels)
-            data = np.zeros((count, frames), dtype=np.float32)
-            if index == 0:
-                if count == 1:
-                    data[0] = audio.mean(axis=0)
-                else:
-                    data[:2] = stereo(audio)
+            data = np.zeros((info.channels, frames), np.float32)
+            if index in audio:
+                if index not in self._active_inputs or audio[index].shape != data.shape:
+                    raise AudioHostError(f"Input bus {index} does not match its negotiated layout")
+                data[:] = audio[index]
             pointers = channel_pointers(data)
             keepalive.extend((data, pointers))
             input_data.append(
-                BusBuffers(count, 0 if index == 0 else (1 << count) - 1, C.cast(pointers, P))
+                BusBuffers(
+                    info.channels,
+                    0 if index in audio else (1 << info.channels) - 1,
+                    C.cast(pointers, P),
+                )
             )
-        for info in self._out_info:
-            data = np.zeros((max(0, info.channels), frames), dtype=np.float32)
+        for index, info in enumerate(self._out_info):
+            data = np.zeros((info.channels, frames), np.float32)
             pointers = channel_pointers(data)
             keepalive.extend((data, pointers))
-            output_data.append(BusBuffers(len(data), 0, C.cast(pointers, P)))
+            output_data.append(BusBuffers(info.channels, 0, C.cast(pointers, P)))
+            if index in self._active_outputs:
+                outputs[index] = data
         input_buses = (BusBuffers * len(input_data))(*input_data)
         output_buses = (BusBuffers * len(output_data))(*output_data)
         pending, self.pending = self.pending, {}
@@ -557,8 +642,7 @@ class VST3Backend:
             for queue in self.outputs.queues:
                 if queue.points:
                     self.controller_updates.put((queue.parameter, queue.points[-1][1]))
-        first_output = keepalive[len(self._in_info) * 2]
-        return stereo(first_output) if self.channels == 2 else first_output[:1].copy()
+        return outputs
 
     def parameters(self):
         if not self.controller:
@@ -629,11 +713,25 @@ class VST3Backend:
                 call(self.controller, 6, I, (P,), (controller.pointer,))
         self.pending.clear()
         if prepared:
-            self.prepare(self.sample_rate, self.block_size, self.channels, self.offline)
+            self.prepare(
+                self.sample_rate,
+                self.block_size,
+                self.channels,
+                self.offline,
+                input_buses=self._input_config,
+                output_buses=self._output_config,
+            )
 
     def reset(self):
         if self.prepared:
-            self.prepare(self.sample_rate, self.block_size, self.channels, self.offline)
+            self.prepare(
+                self.sample_rate,
+                self.block_size,
+                self.channels,
+                self.offline,
+                input_buses=self._input_config,
+                output_buses=self._output_config,
+            )
 
     def open_editor(self):
         if self.window:
@@ -691,7 +789,14 @@ class VST3Backend:
 
     def service_main(self):
         if self.restart_flags & 8 and self.prepared:
-            self.prepare(self.sample_rate, self.block_size, self.channels, self.offline)
+            self.prepare(
+                self.sample_rate,
+                self.block_size,
+                self.channels,
+                self.offline,
+                input_buses=self._input_config,
+                output_buses=self._output_config,
+            )
         while not self.controller_updates.empty():
             parameter, value = self.controller_updates.get_nowait()
             if self.controller:

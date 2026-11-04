@@ -118,7 +118,9 @@ def _run_worker(connection, format, path, plugin_id, inspection):
                         "set_parameter",
                     ):
                         timing.update(instance.timing())
-                    if operation == "process":
+                    if operation == "prepare" and hasattr(instance, "audio_buses"):
+                        result = {**result, "buses": instance.audio_buses()}
+                    if operation in ("process", "process_buses"):
                         result = {"audio": result, "timing": dict(timing)}
                 return {"ok": True, "result": result}
         except Exception as error:  # noqa: BLE001 -- serialize native errors across IPC.
@@ -137,7 +139,7 @@ def _run_worker(connection, format, path, plugin_id, inspection):
                 if operation == "close":
                     break
                 # Reading editor state must not wait for a native modal dialog.
-                if operation in ("process", "timing", "editor_status"):
+                if operation in ("process", "process_buses", "timing", "editor_status"):
                     response = invoke(operation, args, kwargs)
                 else:
                     done, response = threading.Event(), []

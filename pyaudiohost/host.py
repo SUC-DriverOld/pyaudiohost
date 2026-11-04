@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ._channels import audio_array, channel_count
 from ._render import render_blocks
 from .discovery import PluginDescription
 from .errors import AudioHostError
@@ -18,14 +19,7 @@ from .plugin import Plugin
 
 
 def _audio_array(audio):
-    data = np.asarray(audio, dtype=np.float32)
-    if data.ndim == 1:
-        data = data[None, :]
-    if data.ndim != 2 or data.shape[0] not in (1, 2):
-        raise ValueError("audio must have shape (channels, frames), with one or two channels")
-    if not np.isfinite(data).all():
-        raise ValueError("Audio samples must be finite")
-    return np.ascontiguousarray(data)
+    return audio_array(audio)
 
 
 class PluginChain:
@@ -46,7 +40,7 @@ class PluginChain:
     block_size : int, default 1024
         Maximum native processing block size in frames, from 1 through 8192.
     channels : int, default 2
-        Channel count: 1 for mono or 2 for stereo.
+        Main-bus channel count, from 1 through 64, supported by every effect.
 
     Attributes
     ----------
@@ -62,7 +56,8 @@ class PluginChain:
     process() retains live state and latency. render() snapshots settings into
     independent offline instances, compensates latency, and optionally appends
     tails. Close the chain explicitly or use its context manager. AudioHost
-    and Host are aliases of this class.
+    and Host are aliases of this class. Chains route main buses only. Use
+    Plugin.process_buses() for sidechains and independent output buses.
     """
 
     def __init__(
@@ -106,7 +101,7 @@ class PluginChain:
         block_size : int, default 1024
             Maximum processing block size in frames, from 1 through 8192.
         channels : int, default 2
-            Channel count: 1 for mono or 2 for stereo.
+            Main-bus channel count, from 1 through 64, supported by every effect.
 
         Returns
         -------
@@ -130,8 +125,7 @@ class PluginChain:
             raise ValueError("sample_rate must be an integer between 8000 and 192000")
         if not isinstance(block_size, int) or not 1 <= block_size <= 8192:
             raise ValueError("block_size must be an integer between 1 and 8192")
-        if channels not in (1, 2):
-            raise ValueError("channels must be one or two")
+        channel_count(channels)
         with self._lock:
             for plugin in self._plugins:
                 plugin.prepare(sample_rate, block_size, channels)
@@ -398,7 +392,9 @@ class PluginChain:
             or not 8000 <= rate <= 192000
             or not isinstance(block, int)
             or not 1 <= block <= 8192
-            or channels not in (1, 2)
+            or isinstance(channels, bool)
+            or not isinstance(channels, int)
+            or not 1 <= channels <= 64
         ):
             raise AudioHostError("Invalid plugin chain audio configuration")
         plugins = []

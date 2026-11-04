@@ -81,6 +81,11 @@ progress, cancellation, and trimming loop with effect-chain rendering. Automatic
 instrument tails process a bounded search window before silence trimming, so
 unreported releases and echoes after silent intervals can be retained.
 
+`Plugin.render_buses()` processes all selected instrument outputs through one
+clone. The renderer temporarily combines their channels for shared latency/tail
+trimming, then returns separate arrays with their native widths and aligned frame
+counts. Progress and cancellation apply to the whole operation.
+
 ## Failures and shutdown
 
 A native plugin crash normally terminates its isolated worker rather than the
@@ -97,9 +102,11 @@ required processing or component state operations.
 
 A VST3 bus-arrangement request can return `kResultFalse` while leaving a usable
 layout. The backend reads the actual bus counts and channels after each request,
-uses matching layouts or retries mono, and accepts a final fallback only with
-mono/stereo main output and, when present, input buses. Instruments may have no
-audio inputs. Other negotiation errors still fail.
+and requires matching widths for every selected bus. Explicit speaker masks must
+also match. Only default mono/stereo requests can fall back between those widths;
+wide requests are rejected if unsupported. Instruments may have no audio inputs.
+Selected VST3 buses are activated explicitly; inactive inputs receive silence.
+See [multichannel audio](multichannel.md) for the public routing contract.
 
 Native text written to stderr is diagnostic output, separate from request results
 and worker liveness. See [troubleshooting](troubleshooting.md#nonfatal-results-and-plugin-diagnostics)

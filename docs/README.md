@@ -7,6 +7,7 @@ Start with the short [project overview](../README.md), then choose the relevant 
 | --- | --- |
 | [Installation](installation.md) | Python, uv, dependencies, and platform prerequisites |
 | [Array processing](array-processing.md) | Array shape, streaming blocks, preparation, and latency |
+| [Multichannel audio](multichannel.md) | Channel negotiation, surround layouts, sidechains, and separate output buses |
 | [Instruments](instruments.md) | MIDI notes, offline score rendering, and the Tk piano example |
 | [Offline rendering](rendering.md) | Snapshots, progress callbacks, cancellation, and tails |
 | [Native editors](editors.md) | OS windows, threading, resizing, and live adjustment |

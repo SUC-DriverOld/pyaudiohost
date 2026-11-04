@@ -78,14 +78,83 @@ class Synth(Plugin):
             output[:] = np.nan
         return output
 
+    def audio_buses(self):
+        return {"inputs": [], "outputs": [{"index": 0, "channels": self._setup[2], "active": True}]}
+
+    def process_buses(self, audio=None, *, frames, **kwargs):
+        return {0: self.process(np.zeros((self._setup[2], frames), np.float32), **kwargs)}
+
     def close(self):
         self._worker.closed = True
         if self.failure == "close":
             raise AudioHostError("Synth close failed")
 
 
+class MultibusSynth(Synth):
+    """A delayed synth with a late echo on its final output only."""
+
+    def clone(self, **kwargs):
+        clone = super().clone(**kwargs)
+        process = clone.process_buses
+        widths = {0: 6, 1: 2, 2: 4}
+        clone.audio_buses = lambda: {
+            "inputs": [],
+            "outputs": [
+                {"index": index, "channels": width, "active": True}
+                for index, width in widths.items()
+            ],
+        }
+
+        def outputs(audio=None, *, frames, position=0, **options):
+            mono = process(audio, frames=frames, position=position, **options)[0][:1]
+            result = {
+                index: np.repeat(mono * (index + 1), width, axis=0)
+                for index, width in widths.items()
+            }
+            times = position + np.arange(frames) - clone.delay
+            result[2][:, times == 120] += 0.25
+            return result
+
+        clone.process_buses = outputs
+        return clone
+
+
 def note_on(note=60, velocity=0.75, offset=0, channel=0):
     return MidiNote(note, velocity, channel, offset)
+
+
+def test_multibus_render_compensates_latency_and_keeps_late_auxiliary_tail_aligned():
+    synth = MultibusSynth(delay=37)
+    notes = [note_on(velocity=0.5, offset=10), note_on(velocity=0, offset=50)]
+    progress = []
+    options = {"midi": notes, "max_tail_seconds": 0.01}
+    outputs = synth.render_buses(80 / 8000, progress=progress.append, **options)
+    for index, width in ((0, 6), (1, 2), (2, 4)):
+        expected = np.zeros((width, 121), np.float32)
+        expected[:, 10:50] = 0.5 * (index + 1)
+        if index == 2:
+            expected[:, 120] = 0.25
+        np.testing.assert_array_equal(outputs[index], expected)
+    assert progress.count(0) == progress.count(1) == 1
+    assert progress == sorted(progress)
+    clone = synth.clones[0]
+    delivered = [
+        (position + note.sample_offset, note.velocity)
+        for position, frames, events in clone.calls
+        for note in events
+    ]
+    assert delivered == [(10, 0.5), (50, 0)]
+    assert clone.closed and not synth.calls
+    selected = synth.render(80 / 8000, output_bus=2, **options)
+    np.testing.assert_array_equal(selected, outputs[2])
+
+
+def test_rendering_a_disabled_output_closes_the_clone_and_allows_retry():
+    synth = MultibusSynth()
+    with pytest.raises(AudioHostError, match="not enabled"):
+        synth.render(0.01, output_bus=3, tail_seconds=0)
+    assert synth.clones[-1].closed
+    assert synth.render(0.01, output_bus=2, tail_seconds=0).shape == (4, 80)
 
 
 @pytest.mark.parametrize("delay", [0, 1, 37, 257])
@@ -230,7 +299,11 @@ def test_render_can_schedule_more_than_one_native_blocks_event_limit():
         {"sample_rate": 48000.5},
         {"block_size": 0},
         {"block_size": 8193},
-        {"channels": 3},
+        {"channels": 65},
+        {"output_bus": -1},
+        {"output_bus": True},
+        {"output_bus": 32},
+        {"output_buses": {}},
         {"tail_seconds": -0.1},
         {"tail_seconds": 31},
         {"tail_seconds": float("nan")},

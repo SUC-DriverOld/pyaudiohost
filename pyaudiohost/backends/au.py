@@ -11,8 +11,9 @@ from pathlib import Path
 
 import numpy as np
 
+from .._channels import adapt_channels, bus_config, requested_buses
 from ..errors import AudioHostError, UnsupportedFormatError
-from ._common import D, F, I, P, U, check, stereo, text
+from ._common import D, F, I, P, U, check, text
 from ._window import NativeWindow
 
 
@@ -81,7 +82,7 @@ class Buffer(C.Structure):
 
 
 class BufferList(C.Structure):
-    _fields_ = [("count", U), ("buffers", Buffer * 8)]
+    _fields_ = [("count", U), ("buffers", Buffer * 64)]
 
 
 class ParameterInfo(C.Structure):
@@ -319,28 +320,77 @@ class AUBackend:
     def _render_input(self, user, flags, timestamp, bus, frames, buffers):
         try:
             target = buffers.contents
-            if target.count > 8 or frames > self.input_audio.shape[1] or frames > self.block_size:
+            source = self._bus_audio.get(bus, self._silent)
+            if target.count > len(source) or frames > source.shape[1] or frames > self.block_size:
                 return -50
             for index in range(target.count):
                 buffer = target.buffers[index]
-                source = (
-                    self.input_audio[min(index, len(self.input_audio) - 1)]
-                    if bus == 0
-                    else self._silent[min(index, 7), :frames]
-                )
+                if buffer.channels != 1:
+                    return -50
                 if buffer.data:
-                    count = min(buffer.bytes, frames * 4)
-                    C.memmove(buffer.data, source.ctypes.data, count)
-                    buffer.bytes = count
+                    if buffer.bytes < frames * 4:
+                        return -50
+                    C.memmove(buffer.data, source[index].ctypes.data, frames * 4)
                 else:
-                    buffer.data = source.ctypes.data
-                    buffer.bytes = frames * 4
-                    buffer.channels = 1
+                    buffer.data = source[index].ctypes.data
+                buffer.bytes = frames * 4
             return 0
-        except Exception:  # noqa: BLE001 -- exceptions must never escape a C ABI callback.
+        except Exception:  # noqa: BLE001 -- exceptions must never cross the native callback.
             return -50
 
-    def prepare(self, sample_rate, block_size, channels=2, offline=False):
+    def audio_buses(self):
+        result = {}
+        for name, scope in (("inputs", 1), ("outputs", 2)):
+            count = self._get(11, U, scope).value
+            if not 0 <= count <= 32:
+                raise AudioHostError("Invalid Audio Unit bus count")
+            enabled = getattr(self, "_active_inputs" if scope == 1 else "_active_outputs", {})
+            buses = []
+            for index in range(count):
+                try:
+                    channels = self._get(8, StreamFormat, scope, index).channels
+                except AudioHostError:
+                    channels = 0
+                if not 0 <= channels <= 64:
+                    raise AudioHostError("Invalid Audio Unit bus channel count")
+                buses.append(
+                    {
+                        "index": index,
+                        "name": f"{name[:-1]} {index}",
+                        "channels": channels,
+                        "main": index == 0,
+                        "arrangement": None,
+                        "active": index in enabled if self.prepared else None,
+                    }
+                )
+            result[name] = buses
+        result["supported_channels"] = []
+        getter = getattr(self.au, "AudioUnitGetPropertyInfo", None)
+        if getter:
+            size, writable = U(), C.c_ubyte()
+            if (
+                getter(self.unit, 13, 0, 0, C.byref(size), C.byref(writable)) == 0
+                and 0 < size.value <= 4096
+                and size.value % 4 == 0
+            ):
+                values = (C.c_int16 * (size.value // 2))()
+                if self.au.AudioUnitGetProperty(self.unit, 13, 0, 0, values, C.byref(size)) == 0:
+                    result["supported_channels"] = [
+                        (int(values[i]), int(values[i + 1])) for i in range(0, len(values), 2)
+                    ]
+        return result
+
+    def prepare(
+        self,
+        sample_rate,
+        block_size,
+        channels=2,
+        offline=False,
+        *,
+        input_buses=None,
+        output_buses=None,
+    ):
+        inputs, outputs = bus_config(input_buses), bus_config(output_buses, output=True)
         if self.prepared:
             self.au.AudioUnitUninitialize(self.unit)
             self.prepared = False
@@ -350,35 +400,66 @@ class AUBackend:
             channels,
             offline,
         )
+        self._input_config, self._output_config = inputs, outputs
         self._set(14, U(block_size))
         self._set(37, U(int(offline)), required=False)
-        instrument = self.description["is_instrument"]
-        for scope in (2,) if instrument else (1, 2):
-            self._set(11, U(1), scope, required=False)
-        input_count = self._get(11, U, 1).value
-        if not (0 if instrument else 1) <= input_count <= 32:
-            raise AudioHostError("Invalid Audio Unit input bus count")
+        for scope, config in ((1, inputs), (2, outputs)):
+            if config is None:
+                if scope != 1 or not self.description["is_instrument"]:
+                    self._set(11, U(1), scope, required=False)
+            elif config and self._get(11, U, scope).value <= max(config):
+                self._set(11, U(max(config) + 1), scope)
+        counts = [self._get(11, U, 1).value, self._get(11, U, 2).value]
+        if not 0 <= counts[0] <= 32 or not 1 <= counts[1] <= 32:
+            raise AudioHostError("Invalid Audio Unit input/output bus count")
+        choices = (
+            dict.fromkeys((channels, 1, 2))
+            if channels <= 2 and (inputs is None or outputs is None)
+            else (channels,)
+        )
         last_error = None
-        for configured_channels in dict.fromkeys((channels, 1, 2)):
-            format = StreamFormat(
-                sample_rate, fourcc("lpcm"), 1 | 8 | 32, 4, 1, 4, configured_channels, 32, 0
-            )
+        for main_channels in choices:
+            desired = [
+                requested_buses(inputs, range(counts[0]), main_channels),
+                requested_buses(outputs, range(counts[1]), main_channels),
+            ]
             try:
-                if input_count:
-                    self._set(8, format, 1)
-                self._set(8, format, 2)
-                self._unit_channels = configured_channels
+                for scope, plan in ((1, desired[0]), (2, desired[1])):
+                    for index, layout in plan.items():
+                        if layout["arrangement"] is not None:
+                            raise AudioHostError(
+                                "Explicit VST3 speaker masks cannot be applied to Audio Units"
+                            )
+                        count = layout["channels"]
+                        format = StreamFormat(
+                            sample_rate, fourcc("lpcm"), 1 | 8 | 32, 4, 1, 4, count, 32, 0
+                        )
+                        self._set(8, format, scope, index)
+                        actual = self._get(8, StreamFormat, scope, index)
+                        if (
+                            actual.channels != count
+                            or actual.format != fourcc("lpcm")
+                            or actual.bits != 32
+                            or actual.flags & 33 != 33
+                        ):
+                            raise AudioHostError(
+                                f"Audio Unit bus {index} rejected {count} non-interleaved float32 channels"
+                            )
                 last_error = None
                 break
             except AudioHostError as error:
                 last_error = error
         if last_error:
             raise last_error
-        self._silent = np.zeros((8, block_size), np.float32)
-        self.input_audio = self._silent[: self._unit_channels]
+        self._active_inputs = {index: value["channels"] for index, value in desired[0].items()}
+        self._active_outputs = {index: value["channels"] for index, value in desired[1].items()}
+        self._unit_channels = self._active_outputs.get(0, 0)
+        self._silent = np.zeros((64, block_size), np.float32)
+        self._bus_audio = {}
+        self.input_audio = self._silent[: max(1, self._unit_channels)]
         callback = RenderCallback(self._input_callback, None)
-        for bus in range(input_count):
-            self._set(23, callback, 1, bus)
+        for index in range(counts[0]):
+            self._set(23, callback, 1, index)
         check(self.au.AudioUnitInitialize(self.unit), "AudioUnitInitialize")
         self.prepared = True
         return self.timing()
@@ -398,12 +479,27 @@ class AUBackend:
         return values
 
     def process(self, audio, position=0, playing=True, tempo=120.0, midi=()):
-        frames = audio.shape[1]
-        if not self.prepared or frames > self.block_size:
-            raise AudioHostError("The Audio Unit is not prepared for this block size")
-        self.input_audio = np.ascontiguousarray(
-            audio.mean(axis=0, keepdims=True) if self._unit_channels == 1 else stereo(audio)
+        if 0 not in self._active_outputs:
+            raise AudioHostError("Main output bus is disabled; use process_buses()")
+        inputs = (
+            {0: adapt_channels(audio, self._active_inputs[0])} if 0 in self._active_inputs else {}
         )
+        output = self.process_buses(inputs, audio.shape[1], position, playing, tempo, midi=midi)
+        return adapt_channels(output[0], self.channels)
+
+    def process_buses(self, audio, frames, position=0, playing=True, tempo=120.0, midi=()):
+        if not self.prepared or not 0 <= frames <= self.block_size:
+            raise AudioHostError("The Audio Unit is not prepared for this block size")
+        self._bus_audio = {}
+        for index, data in audio.items():
+            if index not in self._active_inputs or data.shape != (
+                self._active_inputs[index],
+                frames,
+            ):
+                raise AudioHostError(
+                    f"Audio Unit input bus {index} does not match its negotiated layout"
+                )
+            self._bus_audio[index] = np.ascontiguousarray(data, dtype=np.float32)
         for event in midi:
             status, note, velocity = event.message()
             check(
@@ -412,22 +508,24 @@ class AUBackend:
                 ),
                 "MusicDeviceMIDIEvent",
             )
-        output = np.zeros((self._unit_channels, frames), np.float32)
-        buffers = BufferList()
-        buffers.count = self._unit_channels
-        for index in range(self._unit_channels):
-            buffers.buffers[index] = Buffer(1, frames * 4, output[index].ctypes.data)
         timestamp = Timestamp()
-        timestamp.sample_time = position
-        timestamp.flags = 1
-        flags = U()
-        check(
-            self.au.AudioUnitRender(
-                self.unit, C.byref(flags), C.byref(timestamp), 0, frames, C.byref(buffers)
-            ),
-            "AudioUnitRender",
-        )
-        return stereo(output) if self.channels == 2 else output.mean(axis=0, keepdims=True)
+        timestamp.sample_time, timestamp.flags = position, 1
+        result = {}
+        for index, channels in self._active_outputs.items():
+            output = np.zeros((channels, frames), np.float32)
+            buffers = BufferList()
+            buffers.count = channels
+            for channel in range(channels):
+                buffers.buffers[channel] = Buffer(1, frames * 4, output[channel].ctypes.data)
+            flags = U()
+            check(
+                self.au.AudioUnitRender(
+                    self.unit, C.byref(flags), C.byref(timestamp), index, frames, C.byref(buffers)
+                ),
+                "AudioUnitRender",
+            )
+            result[index] = output
+        return result
 
     def _parameter_metadata(self):
         size, writable = U(), C.c_ubyte()

@@ -1,8 +1,9 @@
 # Offline rendering
 
 `PluginChain.render()` for effects and `Plugin.render()` for instruments return
-NumPy arrays. They process snapshots using separate offline plugin instances;
-file writing belongs to the application.
+NumPy arrays. `Plugin.render_buses()` returns a dictionary of arrays for separate
+instrument outputs. They process snapshots using separate offline plugin
+instances; file writing belongs to the application.
 
 ```python
 result = chain.render(
@@ -23,6 +24,13 @@ native latency, and optionally retains a release/effects tail. It shares the
 block renderer and progress/cancellation conventions with effect-chain rendering.
 See [instruments](instruments.md#high-level-offline-rendering) for the full API and
 an example. The caller's live instrument is not reconfigured or advanced.
+
+Pass `output_bus=index` to select an enabled instrument output, or call
+`render_buses()` to collect all enabled outputs in one pass. Bus configuration is
+inherited from the live handle and can be overridden for the offline copy. All
+outputs share note timing, latency compensation, tail trimming, and one progress
+callback; arrays stay aligned even when their widths differ. See
+[multiple output rendering](multichannel.md#render-separate-instrument-outputs).
 
 An instrument's automatic tail uses a configurable search window
 (`max_tail_seconds`, default 30 seconds), then trims trailing silence. The whole
@@ -58,8 +66,9 @@ an empty array still emits start/completion progress on success.
 
 The callback runs synchronously in the thread that called `render()`. Keep it
 quick. If it raises, rendering stops, temporary instances are closed, and the
-exception propagates to the caller. The return value remains the rendered array;
-progress is delivered through the callback rather than returned as a second value.
+exception propagates to the caller. The return value is the rendered array, or
+bus dictionary when requesting all outputs; progress is delivered through the
+callback rather than returned as a second value.
 
 For a GUI, run rendering in a background thread and pass progress through a queue:
 
@@ -80,6 +89,7 @@ future = executor.submit(
     progress=updates.put,
     cancel=cancel,
 )
+
 
 # Call this periodically from the GUI's own thread/event loop.
 def poll_render():

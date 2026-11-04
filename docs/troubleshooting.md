@@ -52,12 +52,15 @@ The following compatibility rules are applied automatically:
 | Operation or diagnostic | Handling |
 | --- | --- |
 | VST3 `setProcessing()` returns `kResultFalse` or `kNotImplemented` | Accept this optional processing notification and continue to actual processing. |
-| VST3 `setBusArrangements()` returns `kResultFalse` | Read back the actual buses. Keep a matching layout, retry mono when needed, or adapt a valid mono/stereo main layout. Reject incompatible main buses. |
+| VST3 `setBusArrangements()` returns `kResultFalse` | Read back all selected buses. Accept matching widths/masks; only default mono/stereo requests can fall back between those widths. Reject unsupported wide or explicit layouts. |
 | Vendor output such as `SkIcuLoader` / `icudtl.dat` text | Treat it as native diagnostic output. Text on stderr alone does not make a host request fail. |
 
 Bus counts and channel counts are refreshed after negotiation, including declined
 requests, because a plugin can select a different layout. The audio processor
 uses the verified layout for buffer allocation and mono/stereo adaptation.
+Use `audio_buses()` before and after `prepare()` to inspect current widths and
+activation. A bus query is not a list of every layout the plugin supports. For
+surround, sidechains, and separate output buses, see [multichannel audio](multichannel.md).
 
 Allowances belong to individual operations. The same nonzero result remains an
 error for required calls such as float32 support checks, `setupProcessing()`,

@@ -73,6 +73,9 @@ class ModalEffect:
     def process(self, audio, **kwargs):
         return audio * 2
 
+    def process_buses(self, audio, frames, **kwargs):
+        return {index: data * 2 for index, data in audio.items()}
+
     def idle(self):
         if self.block:
             self.block = False
@@ -106,6 +109,10 @@ def test_audio_timing_and_editor_status_continue_during_modal_loop(monkeypatch, 
             assert worker.request("timing", timeout=0.4)["latency"] == 0
             result = worker.request("process", np.ones((2, 64), np.float32), timeout=0.4)
             np.testing.assert_array_equal(result["audio"], 2)
+            result = worker.request(
+                "process_buses", {0: np.ones((2, 64), np.float32)}, 64, timeout=0.4
+            )
+            np.testing.assert_array_equal(result["audio"][0], 2)
         assert time.monotonic() - start < 0.8
     finally:
         worker.close()

@@ -31,6 +31,20 @@ and incompatible layouts. Fault injection also confirms that optional result
 allowances do not suppress failures in required setup, processing, or component
 state operations.
 
+Multichannel ABI models check wide buses, independent sidechains and outputs,
+speaker-mask readback, format rejection, and buffer bounds for VST3, VST2, and AU.
+On macOS, installed Pro-Q 4 AU tests cover 6, 8, and 16 channels. Optional compiled
+instrument fixtures are selected separately:
+
+```sh
+PYAUDIOHOST_TEST_INSTRUMENT_VST3=/path/to/stereo/Fixture.vst3 \
+PYAUDIOHOST_TEST_MULTICHANNEL_VST3=/path/to/multibus/Fixture.vst3 \
+uv run pytest -q
+```
+
+The stereo fixture covers note scheduling and rendering; the multibus fixture must
+expose 6-, 2-, and 4-channel outputs. Neither fixture is a runtime dependency.
+
 Native integration tests find locally installed FabFilter Pro-Q 4 and Pro-L 2
 binaries, or paths supplied in `PYAUDIOHOST_TEST_PLUGINS` (separated by
 `os.pathsep`). They verify actual parameter/state changes, stereo processing,
