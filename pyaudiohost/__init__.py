@@ -1,9 +1,10 @@
-"""Host audio effect plugins with NumPy arrays and native plugin editors.
+"""Host audio effects and instruments with NumPy arrays and native editors.
 
 Use Plugin or load_plugin() for one effect, or PluginChain for ordered
 effects, streaming processing, and offline rendering. AudioHost and Host
 are aliases of PluginChain. Discovery functions inspect installed plugins
 in isolated workers; AAX is available only through probe_aax().
+Pass MidiNote events to Plugin.process() to play an instrument into an array.
 
 Audio uses channel-first arrays with one or two channels. File I/O, audio
 devices, and playback are handled by the calling application. Close plugin
@@ -27,6 +28,7 @@ from .discovery import (
 )
 from .errors import AudioHostError, HostCrashedError, HostTimeoutError, UnsupportedFormatError
 from .host import AudioHost, Host, PluginChain
+from .midi import MidiNote
 from .plugin import Plugin, load_plugin
 
 __version__ = "0.1.0"
@@ -36,6 +38,7 @@ __all__ = [
     "Host",
     "HostCrashedError",
     "HostTimeoutError",
+    "MidiNote",
     "Plugin",
     "PluginChain",
     "PluginDescription",

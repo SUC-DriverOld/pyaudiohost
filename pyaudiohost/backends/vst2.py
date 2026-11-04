@@ -80,6 +80,41 @@ class EditorRect(C.Structure):
     _fields_ = [(name, C.c_int16) for name in ("top", "left", "bottom", "right")]
 
 
+class VstMidiEvent(C.Structure):
+    _fields_ = [
+        ("type", I),
+        ("size", I),
+        ("offset", I),
+        ("flags", I),
+        ("note_length", I),
+        ("note_offset", I),
+        ("data", C.c_uint8 * 4),
+        ("detune", C.c_int8),
+        ("off_velocity", C.c_uint8),
+        ("reserved1", C.c_uint8),
+        ("reserved2", C.c_uint8),
+    ]
+
+
+def midi_events(notes):
+    """Own VstEvents and all referenced VstMidiEvent buffers for effProcessEvents."""
+
+    class Events(C.Structure):
+        _fields_ = [("count", I), ("reserved", C.c_ssize_t), ("events", P * max(2, len(notes)))]
+
+    events = []
+    for note in notes:
+        event = VstMidiEvent(
+            type=1, size=C.sizeof(VstMidiEvent), offset=note.sample_offset, flags=1
+        )
+        event.data[:3] = note.message()
+        events.append(event)
+    header = Events(count=len(events))
+    for index, event in enumerate(events):
+        header.events[index] = C.addressof(event)
+    return header, events
+
+
 class VST2Backend:
     def __init__(self, path, plugin_id=None):
         self.path = str(Path(path).resolve())
@@ -176,6 +211,8 @@ class VST2Backend:
                         b"startStopProcess",
                         b"shellCategory",
                         b"supportShell",
+                        b"sendVstEvents",
+                        b"sendVstMidiEvent",
                     )
                     else 0
                 )
@@ -210,8 +247,6 @@ class VST2Backend:
         raise AudioHostError("VST2 shell did not terminate its enumeration")
 
     def prepare(self, sample_rate, block_size, channels=2, offline=False):
-        if self.description["is_instrument"]:
-            raise AudioHostError("Instrument plugins are not supported")
         if not self.effect.contents.process_replacing:
             raise AudioHostError("The VST2 effect has no float32 replacing processor")
         if self.prepared:
@@ -239,7 +274,7 @@ class VST2Backend:
             "tail": 0 if tail == 1 else tail,
         }
 
-    def process(self, audio, position=0, playing=True, tempo=120.0):
+    def process(self, audio, position=0, playing=True, tempo=120.0, midi=()):
         if not self.prepared:
             raise AudioHostError("Prepare the VST2 effect before processing")
         frames = audio.shape[1]
@@ -258,6 +293,9 @@ class VST2Backend:
         self.time.ppq = position / self.sample_rate * tempo / 60
         self.time.bar = int(self.time.ppq // 4) * 4
         self.time.flags = 512 | 1024 | 2048 | 8192 | (2 if playing else 0)
+        if midi:
+            events, _keepalive = midi_events(midi)
+            self.dispatch(25, pointer=C.byref(events))
         effect.process_replacing(self.effect, input_pointers, output_pointers, frames)
         return stereo(outputs) if self.channels == 2 else outputs[:1].copy()
 

@@ -8,3 +8,4 @@ dist/
 examples/output/
 .test-artifacts/build/
 .test-artifacts/
+audio-host-rs/

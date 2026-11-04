@@ -99,3 +99,25 @@ def test_registered_audio_units_use_named_descriptions(monkeypatch):
     choices, errors = catalog.discover_plugin_choices()
     assert list(choices.values()) == [effect] and not errors
     assert next(iter(choices)).startswith("Delay (AU)")
+
+
+def test_instrument_discovery_filters_effects_and_keeps_exact_native_classes(monkeypatch):
+    path = Path("Synth.vst3")
+    effect = description(path, "effect", "Effect")
+    synth = description(path, "synth", "Synth", instrument=True)
+    monkeypatch.setattr(catalog, "find_plugin_paths", lambda: [path, Path("Probe.aaxplugin")])
+    monkeypatch.setattr(catalog, "inspect_plugin", lambda path: [effect, synth])
+    choices, errors = catalog.discover_instrument_choices()
+    assert list(choices.values()) == [synth] and not errors
+    assert catalog.inspect_instruments(path) == [synth]
+
+
+def test_instrument_picker_excludes_au_file_generators(monkeypatch):
+    synth = PluginDescription(
+        "au:aumu:dls :appl", "Piano", "au:aumu:dls :appl", "au", is_instrument=True
+    )
+    generator = PluginDescription(
+        "au:augn:afpl:appl", "File Player", "au:augn:afpl:appl", "au", is_instrument=True
+    )
+    monkeypatch.setattr(catalog, "inspect_plugin", lambda path: [synth, generator])
+    assert catalog.inspect_instruments("au:system") == [synth]

@@ -130,6 +130,7 @@ def libraries():
             I,
             [P, C.POINTER(U), C.POINTER(Timestamp), U, U, C.POINTER(BufferList)],
         ),
+        "MusicDeviceMIDIEvent": (I, [P, U, U, U, U]),
     }
     for name, (result, arguments) in signatures.items():
         function = getattr(au, name)
@@ -255,9 +256,12 @@ class AUBackend:
     def __init__(self, path, plugin_id=None):
         self.au, self.cf = libraries()
         descriptions = scan(plugin_id or path)
-        self.description = next((item for item in descriptions if not item["is_instrument"]), None)
+        self.description = next(
+            (item for item in descriptions if not item["is_instrument"]),
+            descriptions[0] if descriptions else None,
+        )
         if self.description is None:
-            raise AudioHostError("Audio Unit effect is not registered")
+            raise AudioHostError("Audio Unit is not registered")
         parts = self.description["id"].split(":")
         wanted = tuple(fourcc(value) for value in parts[1:])
         self.component, description = next(
@@ -348,15 +352,20 @@ class AUBackend:
         )
         self._set(14, U(block_size))
         self._set(37, U(int(offline)), required=False)
-        for scope in (1, 2):
+        instrument = self.description["is_instrument"]
+        for scope in (2,) if instrument else (1, 2):
             self._set(11, U(1), scope, required=False)
+        input_count = self._get(11, U, 1).value
+        if not (0 if instrument else 1) <= input_count <= 32:
+            raise AudioHostError("Invalid Audio Unit input bus count")
         last_error = None
         for configured_channels in (channels, 1):
             format = StreamFormat(
                 sample_rate, fourcc("lpcm"), 1 | 8 | 32, 4, 1, 4, configured_channels, 32, 0
             )
             try:
-                self._set(8, format, 1)
+                if input_count:
+                    self._set(8, format, 1)
                 self._set(8, format, 2)
                 self._unit_channels = configured_channels
                 last_error = None
@@ -368,10 +377,7 @@ class AUBackend:
         self._silent = np.zeros((8, block_size), np.float32)
         self.input_audio = self._silent[: self._unit_channels]
         callback = RenderCallback(self._input_callback, None)
-        count = self._get(11, U, 1).value
-        if not 1 <= count <= 32:
-            raise AudioHostError("Invalid Audio Unit input bus count")
-        for bus in range(count):
+        for bus in range(input_count):
             self._set(23, callback, 1, bus)
         check(self.au.AudioUnitInitialize(self.unit), "AudioUnitInitialize")
         self.prepared = True
@@ -391,13 +397,21 @@ class AUBackend:
                 values[name] = 0
         return values
 
-    def process(self, audio, position=0, playing=True, tempo=120.0):
+    def process(self, audio, position=0, playing=True, tempo=120.0, midi=()):
         frames = audio.shape[1]
         if not self.prepared or frames > self.block_size:
             raise AudioHostError("The Audio Unit is not prepared for this block size")
         self.input_audio = np.ascontiguousarray(
             audio.mean(axis=0, keepdims=True) if self._unit_channels == 1 else stereo(audio)
         )
+        for event in midi:
+            status, note, velocity = event.message()
+            check(
+                self.au.MusicDeviceMIDIEvent(
+                    self.unit, status, note, velocity, event.sample_offset
+                ),
+                "MusicDeviceMIDIEvent",
+            )
         output = np.zeros((self._unit_channels, frames), np.float32)
         buffers = BufferList()
         buffers.count = self._unit_channels

@@ -16,6 +16,40 @@ def inspect_effects(path: str | Path) -> list[PluginDescription]:
     return effects
 
 
+def inspect_instruments(path: str | Path) -> list[PluginDescription]:
+    """Select instrument classes that accept notes, excluding AU file generators."""
+    instruments = [
+        item
+        for item in inspect_plugin(path)
+        if item.is_instrument and not item.id.startswith(("au:augn:", "au3:augn:"))
+    ]
+    if not instruments:
+        raise AudioHostError(f"No MIDI instrument classes were found in {path}")
+    return instruments
+
+
+def discover_instrument_choices(cancel=None):
+    """Enumerate registered AU instruments and inspect VST candidates off the UI thread."""
+    items, errors = [], {}
+    if sys.platform == "darwin":
+        try:
+            items.extend(inspect_instruments("au:system"))
+        except AudioHostError as error:
+            errors["au:system"] = str(error)
+    for path in find_plugin_paths():
+        if cancel is not None and cancel.is_set():
+            break
+        if path.suffix.lower() not in (".vst", ".vst3", ".dll", ".so"):
+            continue
+        try:
+            # Effects are expected during discovery; they are simply omitted.
+            items.extend(item for item in inspect_plugin(path) if item.is_instrument)
+        except AudioHostError as error:
+            errors[str(path)] = str(error)
+    items.sort(key=lambda item: (item.name != "DLSMusicDevice", item.name.casefold()))
+    return choice_labels(items), errors
+
+
 def choice_labels(items: list[str | PluginDescription]) -> dict[str, str | PluginDescription]:
     """Map readable, unique labels back to paths or exact native descriptions."""
     choices = {}

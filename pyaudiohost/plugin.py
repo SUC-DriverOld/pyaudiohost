@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import math
 import uuid
+from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -12,12 +14,13 @@ import numpy as np
 from ._worker import Worker
 from .discovery import PluginDescription, plugin_format
 from .errors import UnsupportedFormatError
+from .midi import MidiNote, validate_notes
 
 
 class Plugin:
-    """One audio effect instance hosted in an isolated worker process.
+    """One audio effect or instrument hosted in an isolated worker process.
 
-    Supports VST2 and VST3 effects, plus Audio Units on macOS. Each handle owns
+    Supports VST2 and VST3 plugins, plus Audio Units on macOS. Each handle owns
     its worker and native editor. Use a context manager or call close() when
     finished. Processing calls block until the worker replies; use one live
     instance per independent audio stream to avoid sharing processing history.
@@ -174,6 +177,7 @@ class Plugin:
         position: int = 0,
         playing: bool = True,
         tempo: float = 120.0,
+        midi: Iterable[MidiNote] = (),
     ) -> np.ndarray:
         """Process samples while retaining native history and latency.
 
@@ -193,6 +197,10 @@ class Plugin:
             Transport playback flag supplied to backends that support it.
         tempo : float, default 120.0
             Transport tempo in beats per minute where supported by the backend.
+        midi : iterable of MidiNote, default ()
+            Note-on/off input with offsets relative to this audio array. Pass
+            zeros as audio when rendering an instrument. Events are delivered
+            with their corresponding native block, including for long arrays.
 
         Returns
         -------
@@ -220,6 +228,7 @@ class Plugin:
             raise ValueError("audio must have shape (channels, frames), with one or two channels")
         if not np.isfinite(data).all():
             raise ValueError("Audio samples must be finite")
+        notes = validate_notes(midi, data.shape[1])
         data = np.ascontiguousarray(data)
         rate = (
             sample_rate if sample_rate is not None else (self._setup[0] if self._setup else 48000)
@@ -227,15 +236,25 @@ class Plugin:
         if self._setup is None or self._setup[0] != rate or self._setup[2] != len(data):
             self.prepare(rate, min(max(data.shape[1], 1024), 8192), len(data))
         if self.bypassed or data.shape[1] == 0:
+            if notes:
+                raise ValueError("Cannot deliver MIDI notes to a bypassed plugin")
             return data.copy()
         if data.shape[1] <= self._setup[1]:
-            result = self._worker.request("process", data, position, playing, tempo)
+            kwargs = {"midi": notes} if notes else {}
+            result = self._worker.request("process", data, position, playing, tempo, **kwargs)
             self._timing = result["timing"]
             return result["audio"]
         outputs = []
         for start in range(0, data.shape[1], self._setup[1]):
+            end = min(data.shape[1], start + self._setup[1])
+            events = tuple(
+                replace(note, sample_offset=note.sample_offset - start)
+                for note in notes
+                if start <= note.sample_offset < end
+            )
+            kwargs = {"midi": events} if events else {}
             result = self._worker.request(
-                "process", data[:, start : start + self._setup[1]], position + start, playing, tempo
+                "process", data[:, start:end], position + start, playing, tempo, **kwargs
             )
             self._timing = result["timing"]
             outputs.append(result["audio"])
@@ -428,7 +447,7 @@ class Plugin:
 
 
 def load_plugin(path: str | Path | PluginDescription, **kwargs) -> Plugin:
-    """Load one effect and return an owned Plugin handle.
+    """Load one effect or instrument and return an owned Plugin handle.
 
     Parameters
     ----------

@@ -34,8 +34,8 @@ class PluginDescription:
     version : str, default ""
         Plugin version, when available.
     is_instrument : bool, default False
-        Whether inspection identifies the class as an instrument. Discovery
-        can report instruments, but hosting does not provide MIDI input.
+        Whether inspection identifies the class as an instrument. Pass MidiNote
+        events to Plugin.process() to play instruments that accept note input.
 
     Notes
     -----
@@ -243,7 +243,7 @@ def find_plugin_paths(paths: Iterable[str | Path] | str | Path | None = None) ->
 
 
 def inspect_plugin(path: str | Path, *, timeout: float = 20.0) -> list[PluginDescription]:
-    """Read all supported effect-class descriptions from one candidate.
+    """Read all supported plugin-class descriptions from one candidate.
 
     Parameters
     ----------
@@ -340,7 +340,8 @@ def scan_plugins(
     timeout : float, default 20.0
         Inspection timeout in seconds for each candidate, not the whole scan.
     include_instruments : bool, default False
-        Include instrument descriptions. This does not enable MIDI processing.
+        Include instrument descriptions. Load a selected description and pass
+        MidiNote events to Plugin.process() to generate instrument audio.
     probe_aax_plugins : bool, default False
         Probe AAX candidates and store their reports separately. Otherwise AAX
         candidates are skipped; AAX never appears as a processable Plugin.

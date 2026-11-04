@@ -56,6 +56,19 @@ libsndfile installation, and rates must be supported by both the host and the
 output device. Export is WAV only; alternative file formats belong to application
 code.
 
+## Instrument piano
+
+```sh
+uv run --script examples/instrument.py
+```
+
+This separate Tk example loads one VST2/VST3/AU instrument, opens/closes its native
+editor, and plays notes from a four-octave piano through the default audio output.
+It includes velocity, volume, octave controls, and release-all. Mouse release and
+glissando send note-offs. Background control tasks and an audio note queue keep
+native plugin requests off Tk's event thread. It declares SoundDevice as its own
+script dependency and does not require SoundFile. See [instruments](instruments.md).
+
 ## Local native smoke checks
 
 ```sh
@@ -88,6 +101,9 @@ explicit because they open windows and send sound to the selected default output
 | `_audio_session.py` | Device playback, transport, latency warmup/flushing, WAV export |
 | `_audio_io.py` | SoundFile decoding, array layout conversion, and stereo conversion |
 | `smoke_plugins.py` | Local checks with installed native plugins |
+| `instrument.py` | Single-instrument Tk interface and background control tasks |
+| `_instrument_session.py` | Live instrument output and queued note-on/off events |
+| `_piano_keyboard.py` | Piano drawing, hit testing, glissando, and key release |
 
 These files are not part of the installed `pyaudiohost` public API. Applications
 can use another decoder, audio backend, or GUI toolkit with the same array API.

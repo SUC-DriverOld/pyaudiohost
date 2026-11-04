@@ -1,11 +1,12 @@
 # pyaudiohost
 
-A pure Python audio effect plugin host with NumPy input/output and native plugin
+A pure Python audio effect and instrument host with NumPy input/output and native plugin
 editors. Plugin interfaces use `ctypes`; each plugin runs in an isolated Python
 process, with audio processing independent of the editor event loop.
 
 - VST2 and VST3 effects on Windows, macOS, and Linux.
 - Audio Unit v2/v3 effects on macOS.
+- VST2/VST3 and macOS AU instruments with MIDI note-on/off input.
 - Native editors for live adjustment, normalized parameters, and state snapshots.
 - Streaming processing and offline rendering with latency compensation,
   progress callbacks, and cancellation.
@@ -71,6 +72,16 @@ uv run --script examples/player.py
 Open an audio file, add effects, open their native editors, adjust settings during
 playback, and render to WAV. The example declares its own playback/file dependencies
 and is not included in the installed library. See the [player guide](docs/examples.md).
+
+For a single instrument with an on-screen piano keyboard:
+
+```sh
+uv run --script examples/instrument.py
+```
+
+Load an instrument, open its native editor to select a sound, and hold or drag the
+piano keys to play through the default output device. See [instruments](docs/instruments.md)
+for the array/MIDI API and tested scope.
 
 ## Documentation
 

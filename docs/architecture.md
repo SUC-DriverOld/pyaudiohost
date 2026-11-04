@@ -45,18 +45,24 @@ A chain has its own lock for changes and a separate lock permitting one render.
 VST2 declares the `AEffect` layout, dispatcher, audio callback, host callback, time
 information, chunks, and parameter access with `ctypes`. It supports shell-child
 selection and float32 replacing processing.
+Note input uses `VstMidiEvent` buffers delivered through `effProcessEvents`
+immediately before the corresponding audio block.
 
 VST3 declares portable COM-style interfaces, reference counts, IDs, process
 structures, parameter queues, message attributes, state streams, host callbacks,
 and editor frame callbacks. This is the VST3 ABI on every platform, not Windows
 Automation COM. Linux also exposes the VST3 run-loop interface for native event
 file descriptors and timers.
+Instruments can have zero audio input buses. Note input activates event bus zero
+and supplies an `IEventList` with note-on/off structures during processing.
 
 AU uses AudioToolbox C APIs for discovery, stream configuration, callbacks,
 rendering, parameters, and state. PyObjC hosts Cocoa views; Rubicon creates the
 asynchronous completion blocks used by AUv3 instantiation and editor requests.
 A generic Cocoa parameter view is available for AUv2 effects without a custom view.
 AU host tempo/transport callbacks remain unimplemented.
+AU instruments configure their output without requiring an audio input bus.
+`MusicDeviceMIDIEvent` receives notes on the audio thread before `AudioUnitRender`.
 
 AAX is a reserved module/ACF-export probe and does not provide an audio processor.
 
@@ -85,7 +91,8 @@ required processing or component state operations.
 A VST3 bus-arrangement request can return `kResultFalse` while leaving a usable
 layout. The backend reads the actual bus counts and channels after each request,
 uses matching layouts or retries mono, and accepts a final fallback only with
-mono/stereo main input and output buses. Other negotiation errors still fail.
+mono/stereo main output and, when present, input buses. Instruments may have no
+audio inputs. Other negotiation errors still fail.
 
 Native text written to stderr is diagnostic output, separate from request results
 and worker liveness. See [troubleshooting](troubleshooting.md#nonfatal-results-and-plugin-diagnostics)

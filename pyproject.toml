@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pyaudiohost"
 version = "0.1.0"
-description = "Python audio effect hosting with NumPy arrays and native plugin editors"
+description = "Python audio effect and instrument hosting with NumPy arrays and native editors"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"

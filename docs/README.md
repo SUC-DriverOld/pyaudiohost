@@ -1,12 +1,13 @@
 # Documentation
 
-pyaudiohost hosts audio effects and exchanges NumPy arrays with your application.
+pyaudiohost hosts audio effects and instruments and exchanges NumPy arrays with your application.
 Start with the short [project overview](../README.md), then choose the relevant guide.
 
 | Guide | Contents |
 | --- | --- |
 | [Installation](installation.md) | Python, uv, dependencies, and platform prerequisites |
 | [Array processing](array-processing.md) | Array shape, streaming blocks, preparation, and latency |
+| [Instruments](instruments.md) | MIDI note input, generated arrays, and the Tk piano example |
 | [Offline rendering](rendering.md) | Snapshots, progress callbacks, cancellation, and tails |
 | [Native editors](editors.md) | OS windows, threading, resizing, and live adjustment |
 | [Parameters and state](parameters-and-state.md) | Normalized parameters, snapshots, restore, and ownership |

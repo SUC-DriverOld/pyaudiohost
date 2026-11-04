@@ -50,8 +50,9 @@ VST2 shell children and VST3 class IDs are preserved in descriptions. Class IDs
 are format-specific and should be treated as opaque strings.
 
 `scan_plugins()` excludes instruments by default. `include_instruments=True`
-includes their metadata, but the host remains an audio-effect host without MIDI
-input. `ScanResult` has `plugins`, `errors` keyed by candidate path, and
+includes their descriptions. Load an instrument description with `Plugin` and
+pass `MidiNote` events to `process()`; see [instruments](instruments.md).
+`ScanResult` has `plugins`, `errors` keyed by candidate path, and
 `aax_reports` when requested. A failing candidate does not stop the entire scan.
 
 ## Waves WaveShell modules

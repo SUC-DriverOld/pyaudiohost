@@ -52,7 +52,7 @@ in seconds. AAX loading is rejected; use `probe_aax()` instead.
 | Method | Behavior |
 | --- | --- |
 | `prepare(sample_rate=48000, block_size=1024, channels=2, *, offline=False)` | Configure processing; returns the handle |
-| `process(audio, sample_rate=None, *, position=0, playing=True, tempo=120.0)` | Return `(channels, frames)` float32 audio with native latency retained |
+| `process(audio, sample_rate=None, *, position=0, playing=True, tempo=120.0, midi=())` | Return `(channels, frames)` float32 audio; optionally deliver `MidiNote` events |
 | `parameters()` | Return parameter metadata/value dictionaries |
 | `set_parameter(parameter_id, value)` | Set a normalized finite value in `[0, 1]` |
 | `save_state()` | Return native state as bytes |
@@ -68,6 +68,12 @@ Properties: `name`, `description`, `id` (instance UUID string), `bypassed` (muta
 `closed`, `latency_samples`, `tail_samples`, and `editor_is_open`. Timing properties
 report the worker's latest native timing information. They may briefly lag a GUI
 change until the main thread refreshes/reconfigures the processor.
+
+`MidiNote(note, velocity=1.0, channel=0, sample_offset=0)` is an immutable event.
+Pitches are integers 0–127; channels are zero-based 0–15; velocity is normalized
+to 0–1, with zero meaning note-off. Offsets are nonnegative integers smaller than
+the current array's frame count. Events are sorted stably and translated into
+their native processing blocks. See [instruments](instruments.md).
 
 ## PluginChain
 

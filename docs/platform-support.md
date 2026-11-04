@@ -7,6 +7,8 @@
 | VST2 effects | Audio, state, parameters, native HWND editor | Audio, state, parameters, Cocoa editor | Audio, state, parameters, X11 editor |
 | VST3 effects | Audio, state, parameters, native HWND editor | Audio, state, parameters, NSView editor | Audio, state, parameters, X11 editor and VST3 run loop |
 | AUv2/AUv3 effects | Unavailable | Registered AudioToolbox components, state, parameters, native views | Unavailable |
+| VST2/VST3 instruments | Mono/stereo output, note input, native editor | Mono/stereo output, note input, Cocoa editor | Mono/stereo output, note input, X11 editor |
+| AU instruments | Unavailable | Registered instruments, note input, mono/stereo output, native views | Unavailable |
 | AAX | Module/export/version probe only | Module/export/version probe only | Unavailable |
 
 The matrix describes implemented code paths, not a certification of every plugin
@@ -42,8 +44,15 @@ shutdown checks without audio playback. Their workers retain accessory activatio
 policy before, during, and after editor use, avoiding separate Dock application
 icons. A separate worker regression verifies Cocoa timers continue without an
 editor. Pro-Q 4 array/state rendering and Pro-L 2 latency rendering also pass the
-native integration suite. These results do not establish macOS VST2/VST3, AUv3,
-other vendors, or Linux native editor compatibility.
+native integration suite. These results do not establish compatibility for other
+effects, AUv3, or Linux native editors.
+
+Instrument checks on macOS Apple Silicon cover MIDI note-on/off output from the
+system DLSMusicDevice and installed Sylenth1 AU. A compiled VST3 test synthesizer
+from the local `audio-host-rs` reference validates zero audio inputs, stereo output,
+exact note offsets across native blocks, held notes, note-off, and clean teardown.
+VST2 note delivery has a C-ABI regression with a zero-input simulated instrument;
+no installed VST2 instrument or Windows/Linux instrument result is claimed.
 
 Configured CI covers general Python logic and builds on Windows/macOS/Linux; native
 integration tests skip when their required plugins are absent. A passing general
@@ -51,10 +60,13 @@ CI run alone is not a native plugin compatibility guarantee.
 
 ## Scope
 
-The current public audio interface is for mono/stereo float32 effects. It does not
-provide MIDI input, MIDI output, synthesizer hosting, external sidechain audio,
-multichannel/surround processing, sample-accurate automation scheduling, or device
-and file management. Auxiliary VST3 input buses receive silence. Plugins and
+The public audio interface uses mono/stereo float32 arrays. `Plugin.process()`
+accepts sample-offset `MidiNote` input for instruments. MIDI controllers, sustain,
+pressure, pitch bend, SysEx, MIDI output, external sidechain audio, multichannel /
+surround processing, sample-accurate parameter automation, and device/file
+management are not provided by the library. `PluginChain` remains an audio-array
+effect-chain interface; pass notes to an individual instrument handle, then send
+its resulting array through an effect chain. Auxiliary VST3 input buses receive silence. Plugins and
 Python must have matching architecture; there is no 32/64-bit or cross-CPU bridge.
 
 VST2 Carbon editors and pure native Wayland editor attachment are not implemented.

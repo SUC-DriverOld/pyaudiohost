@@ -25,6 +25,7 @@ from ._com import (
     release,
 )
 from ._common import D, I, P, U, bundle_binary, channel_pointers, check, stereo, text, utf16
+from ._vst3_events import EventList
 from ._window import NativeWindow, Rect
 
 
@@ -267,12 +268,13 @@ class VST3Backend:
         self.description = (
             next((item for item in descriptions if item["id"] == plugin_id), None)
             if plugin_id
-            else next((item for item in descriptions if not item["is_instrument"]), None)
+            else next(
+                (item for item in descriptions if not item["is_instrument"]),
+                descriptions[0] if descriptions else None,
+            )
         )
         if self.description is None:
-            raise AudioHostError("VST3 effect class was not found (instruments are not supported)")
-        if self.description["is_instrument"]:
-            raise AudioHostError("Instrument plugins are not supported")
+            raise AudioHostError("VST3 plugin class was not found")
         self.pending = {}
         self.controller_updates = queue.SimpleQueue()
         self.messages = []
@@ -372,8 +374,9 @@ class VST3Backend:
 
     def _bus_info(self, direction):
         count = call(self.component, 7, I, (I, I), (0, direction))
-        if not 0 < count <= 32:
-            raise AudioHostError("Only effects with a main audio input and output are supported")
+        minimum = 0 if direction == 0 and self.description["is_instrument"] else 1
+        if not minimum <= count <= 32:
+            raise AudioHostError("Invalid VST3 audio bus count or missing main audio bus")
         result = []
         for index in range(count):
             info = BusInfo()
@@ -427,26 +430,36 @@ class VST3Backend:
                 3,
                 I,
                 (P, I, P, I),
-                (arrangements[0], len(ins), arrangements[1], len(outs)),
+                (arrangements[0] if ins else None, len(ins), arrangements[1], len(outs)),
             )
             # kResultFalse declines the requested layout, but the SDK allows the
             # plugin to keep or select another layout. Read back actual buses
             # before retrying; their counts and channels may have changed.
             check(code, "VST3 setBusArrangements", allowed=(1,))
             ins, outs = self._bus_info(0), self._bus_info(1)
-            if code == 0 or (ins[0].channels == channels and outs[0].channels == channels):
+            if code == 0 or (
+                (not ins or ins[0].channels == channels) and outs[0].channels == channels
+            ):
                 break
         # The processor adapts mono/stereo main buses to the public channel count.
         # A declined arrangement is usable only when the resulting buses fit it.
         self._in_info, self._out_info = ins, outs
-        if self._in_info[0].channels not in (1, 2) or self._out_info[0].channels not in (1, 2):
+        if (ins and ins[0].channels not in (1, 2)) or outs[0].channels not in (1, 2):
             raise AudioHostError("The VST3 effect does not support a mono/stereo main bus")
         for direction, buses in ((0, self._in_info), (1, self._out_info)):
             for index, info in enumerate(buses):
                 call(self.component, 10, I, (I, I, I, C.c_uint8), (0, direction, index, index == 0))
             event_count = call(self.component, 7, I, (I, I), (1, direction))
+            if direction == 0:
+                self._event_inputs = event_count
             for index in range(max(0, min(event_count, 32))):
-                call(self.component, 10, I, (I, I, I, C.c_uint8), (1, direction, index, 0))
+                call(
+                    self.component,
+                    10,
+                    I,
+                    (I, I, I, C.c_uint8),
+                    (1, direction, index, direction == 0 and index == 0),
+                )
         setup = ProcessSetup(2 if offline else 0, 0, block_size, sample_rate)
         check(
             call(self.processor, 7, I, (C.POINTER(ProcessSetup),), (C.byref(setup),)),
@@ -479,12 +492,17 @@ class VST3Backend:
             "tail": int(call(self.processor, 10, U)),
         }
 
-    def process(self, audio, position=0, playing=True, tempo=120.0):
+    def process(self, audio, position=0, playing=True, tempo=120.0, midi=()):
         if not self.prepared:
             raise AudioHostError("Prepare the plugin before processing")
         frames = audio.shape[1]
         if frames > self.block_size:
             raise AudioHostError("Audio block exceeds the prepared block size")
+        events = None
+        if midi:
+            if not self._event_inputs:
+                raise AudioHostError("This VST3 plugin has no MIDI event input bus")
+            events = EventList(midi, position, self.sample_rate, tempo)
         input_data, output_data, keepalive = [], [], []
         for index, info in enumerate(self._in_info):
             count = max(0, info.channels)
@@ -523,11 +541,11 @@ class VST3Backend:
             frames,
             len(input_data),
             len(output_data),
-            input_buses,
+            input_buses if input_data else None,
             output_buses,
             self.inputs.pointer,
             self.outputs.pointer,
-            None,
+            events.pointer if events else None,
             None,
             C.pointer(context),
         )
