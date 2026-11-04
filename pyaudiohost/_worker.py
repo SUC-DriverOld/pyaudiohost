@@ -104,7 +104,8 @@ def _run_worker(connection, format, path, plugin_id, inspection):
         try:
             with processing:
                 if operation == "editor_status":
-                    result = bool(instance.window and instance.window.open)
+                    window = instance.window
+                    result = bool(window and window.open)
                 elif operation == "timing":
                     result = dict(timing)
                 else:
@@ -135,7 +136,8 @@ def _run_worker(connection, format, path, plugin_id, inspection):
                 operation, args, kwargs = connection.recv()
                 if operation == "close":
                     break
-                if operation in ("process", "timing"):
+                # Reading editor state must not wait for a native modal dialog.
+                if operation in ("process", "timing", "editor_status"):
                     response = invoke(operation, args, kwargs)
                 else:
                     done, response = threading.Event(), []

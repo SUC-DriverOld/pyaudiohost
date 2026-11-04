@@ -282,6 +282,7 @@ class VST3Backend:
         self.window = None
         self.view = None
         self.frame = None
+        self._view_attached = False
         self.active = False
         self.prepared = False
         self._controller_separate = False
@@ -643,23 +644,33 @@ class VST3Backend:
         if not view:
             raise AudioHostError("This VST3 effect has no native editor")
         self.view = view
-        rect = Rect()
-        check(call(view, 9, I, (C.POINTER(Rect),), (C.byref(rect),)), "VST3 editor getSize")
-        width, height = rect.right - rect.left, rect.bottom - rect.top
-        self.window = NativeWindow(
-            self.description["name"], max(width, 100), max(height, 100), self._resized
-        )
+        self._view_attached = False
         try:
+            rect = Rect()
+            result = call(view, 9, I, (C.POINTER(Rect),), (C.byref(rect),))
+            width, height = rect.right - rect.left, rect.bottom - rect.top
+            # Some editors report their size only after attaching to a native parent.
+            if result != 0 or not (0 < width < 16384 and 0 < height < 16384):
+                width, height = 800, 600
             check(
-                call(view, 3, I, (C.c_char_p,), (self.window.platform_type,)),
+                call(view, 3, I, (C.c_char_p,), (NativeWindow.platform_type,)),
                 "VST3 editor platform",
             )
+            self.window = NativeWindow(self.description["name"], width, height)
             self.frame = Interface("frame", [(I, (P, C.POINTER(Rect)), self._resize_view)], self)
             check(call(view, 12, I, (P,), (self.frame.pointer,)), "VST3 setFrame")
             check(
                 call(view, 4, I, (P, C.c_char_p), (self.window.parent, self.window.platform_type)),
                 "VST3 attach editor",
             )
+            self._view_attached = True
+            rect = Rect()
+            check(call(view, 9, I, (C.POINTER(Rect),), (C.byref(rect),)), "VST3 editor getSize")
+            width, height = rect.right - rect.left, rect.bottom - rect.top
+            if not (0 < width < 16384 and 0 < height < 16384):
+                raise AudioHostError("VST3 editor returned an invalid size after attachment")
+            self.window.resize(width, height)
+            self.window.on_resize = self._resized
             self._resized(width, height)
         except Exception:
             self.close_editor()
@@ -695,15 +706,26 @@ class VST3Backend:
                 self.close_editor()
 
     def close_editor(self):
-        if self.view:
-            call(self.view, 5)
-            call(self.view, 12, I, (P,), (None,))
-            release(self.view)
-            self.view = None
-        if self.window:
-            self.window.close()
-            self.window = None
-        self.frame = None
+        view, self.view = self.view, None
+        window, self.window = self.window, None
+        frame, self.frame = self.frame, None
+        attached, self._view_attached = self._view_attached, False
+        if window:
+            window.on_resize = None
+        try:
+            if view:
+                try:
+                    if attached:
+                        call(view, 5)
+                finally:
+                    try:
+                        if frame:
+                            call(view, 12, I, (P,), (None,))
+                    finally:
+                        release(view)
+        finally:
+            if window:
+                window.close()
 
     def close(self):
         self.close_editor()

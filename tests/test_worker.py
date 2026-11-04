@@ -2,6 +2,7 @@ import multiprocessing as mp
 import os
 import sys
 import threading
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
@@ -63,6 +64,9 @@ class ModalEffect:
     def timing(self):
         return {"latency": 0, "tail": 0}
 
+    def open_editor(self):
+        self.window = SimpleNamespace(open=True)
+
     def block_gui(self):
         self.block = True
 
@@ -84,7 +88,8 @@ def modal_entry(connection, *args):
     workers._entry(connection, *args)
 
 
-def test_audio_and_timing_continue_while_gui_is_in_modal_loop(monkeypatch):
+@pytest.mark.parametrize("editor_open", [False, True])
+def test_audio_timing_and_editor_status_continue_during_modal_loop(monkeypatch, editor_open):
     import time
 
     import numpy as np
@@ -92,9 +97,12 @@ def test_audio_and_timing_continue_while_gui_is_in_modal_loop(monkeypatch):
     monkeypatch.setattr(workers, "_entry", modal_entry)
     worker = workers.Worker("test", "unused")
     try:
+        if editor_open:
+            worker.request("open_editor")
         worker.request("block_gui")
         start = time.monotonic()
         for _ in range(8):
+            assert worker.request("editor_status", timeout=0.4) is editor_open
             assert worker.request("timing", timeout=0.4)["latency"] == 0
             result = worker.request("process", np.ones((2, 64), np.float32), timeout=0.4)
             np.testing.assert_array_equal(result["audio"], 2)
