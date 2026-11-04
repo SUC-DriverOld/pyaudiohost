@@ -32,6 +32,11 @@ a searchable class selector instead of loading its first effect automatically.
 **Scan details** shows shell/AU discovery failures; a failed shell remains
 available by path for retry. Discovery runs in the background.
 
+Plugin loading, removal, editor requests, and reordering run in background tasks.
+The interface reads an immutable chain membership snapshot without waiting for
+native plugin calls. On macOS, workers keep servicing Cocoa events after their
+editors close and do not add individual application icons to the Dock.
+
 Playback includes pause, stop, seek, looping, and application output volume.
 Changes to enabled plugins, order, and reported latency reset processing from the
 current audible position. A short interruption can occur when rebuilding playback

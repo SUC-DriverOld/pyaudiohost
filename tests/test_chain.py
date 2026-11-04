@@ -4,6 +4,7 @@ import base64
 import json
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import ClassVar
 
 import numpy as np
@@ -212,6 +213,56 @@ def test_bypass_removal_and_duplicate_ownership():
         chain.remove_plugin(owned)
         assert owned.closed
         np.testing.assert_array_equal(chain.render(signal()), signal())
+
+
+@pytest.mark.parametrize("operation", ["prepare", "process"])
+def test_membership_snapshot_does_not_wait_for_native_calls(operation, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    with host.PluginChain(["0"]) as chain, ThreadPoolExecutor(max_workers=2) as executor:
+        original = getattr(DelayEffect, operation)
+
+        def slow_native_call(self, *args, **kwargs):
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError("Test did not release native call")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(DelayEffect, operation, slow_native_call)
+        before = chain.plugins
+        if operation == "prepare":
+            pending = executor.submit(chain.add_plugin, "1")
+        else:
+            pending = executor.submit(chain.process, signal())
+        try:
+            assert entered.wait(1)
+            # This is the read made by Tk selection and list refresh callbacks.
+            snapshot = executor.submit(lambda: chain.plugins).result(timeout=0.3)
+            assert snapshot == before
+        finally:
+            release.set()
+            pending.result(timeout=1)
+        assert before == (chain.plugins[0],)
+        if operation == "prepare":
+            assert len(chain.plugins) == 2
+
+
+def test_membership_snapshots_preserve_order_after_move_remove_restore_and_close():
+    chain = host.PluginChain(["1", "2", "3"])
+    initial = chain.plugins
+    first, second, third = initial
+    chain.move_plugin(first, -1)
+    assert chain.plugins == (second, first, third)
+    chain.move_plugin(third, 0)
+    assert chain.plugins == (third, second, first)
+    chain.remove_plugin(second)
+    assert chain.plugins == (third, first)
+    state = chain.save_state()
+    chain.load_state(state)
+    assert isinstance(chain.plugins, tuple)
+    assert [p.description.path for p in chain.plugins] == ["3", "1"]
+    chain.close()
+    assert chain.plugins == ()
+    assert initial == (first, second, third)
 
 
 def test_empty_mono_and_invalid_audio():

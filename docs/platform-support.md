@@ -15,7 +15,7 @@ Windows containers use pywin32; Linux containers use python-xlib.
 
 ## Local verification
 
-The available development environment is Windows x64. Real FabFilter Pro-Q 4,
+On Windows x64, real FabFilter Pro-Q 4,
 Pro-C 2, and Pro-L 2 VST2/VST3 binaries have been checked for loading, parameter
 metadata, native state, native editor open/close, processing during a real OS
 window move loop, audio playback, and WAV export. Pro-Q 4 stereo passthrough and
@@ -35,8 +35,16 @@ CLA-76 Stereo, API-2500 Stereo, and NS1 Stereo have passed exact class selection
 parameter/state access, streaming, offline rendering, and clean worker shutdown.
 This does not establish compatibility for every Waves effect or version.
 
-No local AU, macOS Cocoa, or Linux plugin/editor compatibility result is claimed.
-Those paths require testing with matching installed plugins and native desktops.
+On macOS Apple Silicon with Python 3.13, FabFilter Pro-C 2, Pro-Q 4, Pro-L 2, and
+Ozone 12 AU editors have passed repeated open/close, title-bar close, minimize /
+restore, additional instance loading, chain reordering/removal, and clean worker
+shutdown checks without audio playback. Their workers retain accessory activation
+policy before, during, and after editor use, avoiding separate Dock application
+icons. A separate worker regression verifies Cocoa timers continue without an
+editor. Pro-Q 4 array/state rendering and Pro-L 2 latency rendering also pass the
+native integration suite. These results do not establish macOS VST2/VST3, AUv3,
+other vendors, or Linux native editor compatibility.
+
 Configured CI covers general Python logic and builds on Windows/macOS/Linux; native
 integration tests skip when their required plugins are absent. A passing general
 CI run alone is not a native plugin compatibility guarantee.

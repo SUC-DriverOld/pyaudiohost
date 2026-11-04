@@ -28,6 +28,10 @@ macOS AUv2 effects with no native Cocoa view receive a generic parameter editor
 built with Cocoa labels and sliders. AUv3 effects use their requested native view
 controller. VST2/VST3 effects without an editor report an error from `open_editor()`.
 
+On macOS, plugin workers use Cocoa's accessory activation policy. They can display
+and focus native editors without adding a separate application icon to the Dock.
+Workers continue servicing Cocoa events and timers when no editor is open.
+
 ## Threading and window dragging
 
 Native window creation, event pumping, view attachment, state operations, and
@@ -49,6 +53,9 @@ Closing the title bar removes the editor view but keeps the effect loaded and
 processing. `editor_is_open` reflects the window's status. The same handle can
 open its editor again later. Closing the plugin or owning chain closes its editor
 and worker as well.
+
+Minimizing a macOS editor preserves its view and settings; restoring it displays
+the same editor. A minimized editor still counts as open.
 
 VST3 resize requests are translated to the host container and forwarded to the
 view. Support for particular editor dimensions, user resizing, DPI changes, and

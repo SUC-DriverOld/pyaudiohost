@@ -294,12 +294,14 @@ class Player:
     def move(self, offset):
         plugin = self.selected()
         if plugin:
-            index = self.session.chain.plugins.index(plugin)
-            target = max(0, min(len(self.session.chain.plugins) - 1, index + offset))
-            self.session.chain.move_plugin(plugin, target)
-            self.refresh_chain()
+            self.submit(self.session.move_plugin, plugin, offset, callback=self.moved)
+
+    def moved(self, plugin):
+        self.refresh_chain()
+        plugins = self.session.chain.plugins
+        if plugin in plugins:
             self.chain.selection_clear(0, "end")
-            self.chain.selection_set(target)
+            self.chain.selection_set(plugins.index(plugin))
 
     def seek(self, _):
         self.dragging = False

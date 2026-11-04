@@ -77,7 +77,7 @@ class PluginChain:
         See the class docstring for configuration and ownership. If adding an
         effect fails, any instances already owned by this chain are closed.
         """
-        self._plugins = []
+        self._plugins = ()
         self._owned = set()
         self._lock = threading.RLock()
         self._render_lock = threading.Lock()
@@ -142,11 +142,11 @@ class PluginChain:
     def plugins(self):
         """tuple of Plugin: Current handles in processing order.
 
-        The tuple is a snapshot of membership. Its handles remain live and can be
+        The tuple is a snapshot of membership, available without waiting for
+        native processing or lifecycle calls. Its handles remain live and can be
         used to adjust parameters, bypass an effect, or open its editor.
         """
-        with self._lock:
-            return tuple(self._plugins)
+        return self._plugins
 
     def add_plugin(self, path: str | Path | PluginDescription | Plugin, *, plugin_id=None):
         """Prepare and append an effect, returning its handle.
@@ -180,7 +180,7 @@ class PluginChain:
                 if plugin in self._plugins:
                     raise AudioHostError("This instance is already in the chain")
                 plugin.prepare(self.sample_rate, self.block_size, self.channels)
-                self._plugins.append(plugin)
+                self._plugins += (plugin,)
                 if not borrowed:
                     self._owned.add(plugin)
             return plugin
@@ -212,7 +212,8 @@ class PluginChain:
         with self._lock:
             if plugin not in self._plugins:
                 raise AudioHostError("Plugin is not in this chain")
-            self._plugins.remove(plugin)
+            index = self._plugins.index(plugin)
+            self._plugins = self._plugins[:index] + self._plugins[index + 1 :]
             owned = plugin in self._owned
             self._owned.discard(plugin)
         if owned:
@@ -244,8 +245,10 @@ class PluginChain:
         with self._lock:
             if plugin not in self._plugins:
                 raise AudioHostError("Plugin is not in this chain")
-            self._plugins.remove(plugin)
-            self._plugins.insert(index, plugin)
+            plugins = list(self._plugins)
+            plugins.remove(plugin)
+            plugins.insert(index, plugin)
+            self._plugins = tuple(plugins)
 
     @property
     def latency_samples(self):
@@ -412,7 +415,7 @@ class PluginChain:
             raise
         with self._lock:
             previous = self._owned
-            self._plugins, self._owned = plugins, set(plugins)
+            self._plugins, self._owned = tuple(plugins), set(plugins)
             self.sample_rate, self.block_size, self.channels = rate, block, channels
             self._position = 0
         for plugin in previous:
@@ -561,7 +564,7 @@ class PluginChain:
         with self._lock:
             if not self._closed:
                 owned = self._owned
-                self._plugins, self._owned = [], set()
+                self._plugins, self._owned = (), set()
                 self._closed = True
             else:
                 owned = set()

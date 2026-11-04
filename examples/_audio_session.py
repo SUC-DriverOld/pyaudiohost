@@ -59,6 +59,14 @@ class PlaybackSession:
         with self._lock:
             self.chain.remove_plugin(plugin)
 
+    def move_plugin(self, plugin, offset):
+        with self._lock:
+            plugins = self.chain.plugins
+            index = plugins.index(plugin)
+            target = max(0, min(len(plugins) - 1, index + offset))
+            self.chain.move_plugin(plugin, target)
+            return plugin
+
     def play(self):
         if self.audio is None:
             raise AudioHostError("Load an audio file first")

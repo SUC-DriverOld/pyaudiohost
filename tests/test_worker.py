@@ -1,5 +1,6 @@
 import multiprocessing as mp
 import os
+import sys
 import threading
 from typing import ClassVar
 
@@ -98,5 +99,50 @@ def test_audio_and_timing_continue_while_gui_is_in_modal_loop(monkeypatch):
             result = worker.request("process", np.ones((2, 64), np.float32), timeout=0.4)
             np.testing.assert_array_equal(result["audio"], 2)
         assert time.monotonic() - start < 0.8
+    finally:
+        worker.close()
+
+
+class CocoaEffect(ModalEffect):
+    def __init__(self):
+        super().__init__()
+        from Foundation import NSTimer
+
+        self.ticks = 0
+        self.timer = NSTimer.scheduledTimerWithTimeInterval_repeats_block_(0.01, True, self.tick)
+
+    def tick(self, timer):
+        self.ticks += 1
+
+    def cocoa_status(self):
+        from AppKit import NSApplication
+
+        return int(NSApplication.sharedApplication().activationPolicy()), self.ticks
+
+    def close(self):
+        self.timer.invalidate()
+
+
+def cocoa_entry(connection, *args):
+    workers._backend = lambda *unused: CocoaEffect()
+    workers._run_worker(connection, *args)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Cocoa event loop")
+def test_worker_services_cocoa_timers_without_an_editor_or_dock_icon(monkeypatch):
+    import time
+
+    monkeypatch.setattr(workers, "_entry", cocoa_entry)
+    worker = workers.Worker("test", "unused")
+    try:
+        policy, before = worker.request("cocoa_status")
+        assert policy == 1  # NSApplicationActivationPolicyAccessory
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            time.sleep(0.02)
+            policy, ticks = worker.request("cocoa_status")
+            if ticks > before:
+                break
+        assert policy == 1 and ticks > before
     finally:
         worker.close()

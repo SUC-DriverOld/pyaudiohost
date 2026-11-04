@@ -78,8 +78,10 @@ Start with the [documentation index](docs/README.md) for the API reference, plug
 discovery, editors, parameters/state, platform support, and troubleshooting.
 
 Native integration has been tested locally on Windows x64 with FabFilter VST2/VST3
-effects and the Ozone 12 VST3 series. macOS AU/Cocoa and Linux native editor compatibility still require
-validation on those platforms; see [platform support](docs/platform-support.md).
+effects and the Ozone 12 VST3 series. macOS Apple Silicon checks cover FabFilter
+Pro-C 2, Pro-Q 4, Pro-L 2, and Ozone 12 AU editor lifecycle, background Cocoa events,
+and worker Dock behavior. See [platform support](docs/platform-support.md) for the
+tested scope and remaining platform/format coverage.
 
 License: Apache-2.0. See [LICENSE](LICENSE) and
 [third-party notices](THIRD_PARTY_NOTICES.md).

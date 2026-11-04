@@ -25,9 +25,9 @@ def _platform_init(audio=False):
             return None
         return pythoncom
     if sys.platform == "darwin" and not audio:
-        from AppKit import NSApplication
+        from .backends._window_cocoa import application
 
-        NSApplication.sharedApplication().finishLaunching()
+        application()
     return None
 
 
@@ -85,6 +85,8 @@ def _entry(connection, format, path, plugin_id, inspection):
 
 
 def _run_worker(connection, format, path, plugin_id, inspection):
+    import sys
+
     instance = None
     ole = None
     audio_thread = None
@@ -179,6 +181,10 @@ def _run_worker(connection, format, path, plugin_id, inspection):
                     timing.update(instance.timing())
                     next_timing = time.monotonic() + 0.05
             instance.idle()
+            if sys.platform == "darwin" and instance.window is None:
+                from .backends._window_cocoa import pump_events
+
+                pump_events()
     except (EOFError, BrokenPipeError):
         pass
     except BaseException as error:  # noqa: BLE001 -- report worker startup/UI failures.

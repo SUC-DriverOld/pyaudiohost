@@ -2,6 +2,38 @@
 
 from __future__ import annotations
 
+_application = None
+
+
+def application():
+    """Initialize the worker as an editor-capable app without its own Dock icon."""
+    global _application
+    if _application is None:
+        import AppKit as A
+
+        app = A.NSApplication.sharedApplication()
+        app.setActivationPolicy_(A.NSApplicationActivationPolicyAccessory)
+        app.finishLaunching()
+        _application = app
+    return _application
+
+
+def pump_events():
+    """Service Cocoa even when a loaded plugin has no editor window."""
+    import AppKit as A
+    import objc
+
+    app = application()
+    with objc.autorelease_pool():
+        for _ in range(100):
+            event = app.nextEventMatchingMask_untilDate_inMode_dequeue_(
+                A.NSAnyEventMask, A.NSDate.distantPast(), A.NSDefaultRunLoopMode, True
+            )
+            if event is None:
+                break
+            app.sendEvent_(event)
+        app.updateWindows()
+
 
 class NativeWindow:
     platform_type = b"NSView"
@@ -12,10 +44,7 @@ class NativeWindow:
 
         self.on_resize = on_resize
         self.open = True
-        self._A = A
-        self._app = A.NSApplication.sharedApplication()
-        self._app.setActivationPolicy_(A.NSApplicationActivationPolicyRegular)
-        self._app.finishLaunching()
+        self._app = application()
         self._window = A.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             ((0, 0), (width, height)), 15, A.NSBackingStoreBuffered, False
         )
@@ -37,16 +66,8 @@ class NativeWindow:
         self._window.setContentView_(view)
 
     def pump(self):
-        A = self._A
-        for _ in range(100):
-            event = self._app.nextEventMatchingMask_untilDate_inMode_dequeue_(
-                A.NSAnyEventMask, A.NSDate.distantPast(), A.NSDefaultRunLoopMode, True
-            )
-            if event is None:
-                break
-            self._app.sendEvent_(event)
-        self._app.updateWindows()
-        self.open = bool(self._window.isVisible())
+        pump_events()
+        self.open = bool(self._window.isVisible() or self._window.isMiniaturized())
         frame = self._window.contentView().frame()
         size = int(frame.size.width), int(frame.size.height)
         if size != self._size and min(size) > 0:
