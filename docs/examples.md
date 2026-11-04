@@ -18,10 +18,19 @@ Plugin editor support does not depend on Tk.
 
 1. Select **Open audio** and choose a supported audio file.
 2. Choose a discovered plugin, **Plugin file**, or **Plugin bundle**.
-3. Select **Add plugin**. The plugin's native editor opens in its own process.
+3. Select **Add plugin**. If the module contains several effects, select one in
+   the searchable effect list. Its native editor opens in its own process.
 4. Select **Play**, then adjust controls in the plugin editor.
 5. Use the chain controls to bypass, reorder, remove, reopen, or close editors.
 6. Set a tail duration or `auto`, then select **Render to WAV**.
+
+The startup list expands Waves WaveShell modules into named effects such as
+**CLA-76 Mono** and **CLA-76 Stereo**. Each choice retains its native class ID,
+so adding a named entry loads that exact effect. Ordinary files are listed by
+path and inspected when added. Manually choosing any multi-effect module opens
+a searchable class selector instead of loading its first effect automatically.
+**Scan details** shows shell/AU discovery failures; a failed shell remains
+available by path for retry. Discovery runs in the background.
 
 Playback includes pause, stop, seek, looping, and application output volume.
 Changes to enabled plugins, order, and reported latency reset processing from the

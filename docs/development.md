@@ -48,6 +48,12 @@ run these only in an interactive desktop session:
 uv run pytest tests/test_integration.py -m hardware
 ```
 
+WaveShell regressions keep multiple native classes at the same module path.
+Portable player-catalog tests verify named choices, preserved class IDs, manual module
+inspection, and visible shell errors without loading Tk or audio-device libraries.
+Native Waves VST3 tests enumerate installed shells and exercise representative
+CLA-76 Mono/Stereo, API-2500 Stereo, and NS1 Stereo effects when installed.
+
 GUI and output-device checks are provided by the standalone smoke script:
 
 ```sh

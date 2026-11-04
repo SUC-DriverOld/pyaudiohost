@@ -20,6 +20,21 @@ Use `inspect_plugin(path)` to enumerate classes and select the intended effect b
 description. AAX is probe only. `capabilities()` describes host implementations,
 not the availability of installed or activated plugins.
 
+## Waves names are missing from a plugin list
+
+Look for the WaveShell module in `find_plugin_paths()`. It represents multiple
+Waves effects in one file, so a filesystem-only list shows **WaveShell** rather
+than the individual product names. `inspect_plugin(shell_path)` and
+`scan_plugins(shell_path)` return each effect's description, including its class ID.
+Keep those descriptions distinct even when their paths are identical. See
+[WaveShell discovery](discovery.md#waves-waveshell-modules) for a loading example.
+
+The player expands WaveShell effects into named choices at startup. If inspection
+fails, open **Scan details** for the native error; the shell path stays selectable
+for retry. A manually added module with multiple effects opens a searchable
+selector. Use the registered WaveShell module installed in the VST directory,
+and complete the vendor's installation and activation normally.
+
 ## Ozone 12 and `setProcessing()`
 
 Older checkouts rejected Ozone 12 with `VST3 setProcessing failed` and native code

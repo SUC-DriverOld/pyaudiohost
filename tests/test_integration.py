@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from pyaudiohost import PluginChain, find_plugin_paths, inspect_plugin, load_plugin
+from pyaudiohost import PluginChain, find_plugin_paths, inspect_plugin, load_plugin, scan_plugins
 
 
 def available(names):
@@ -20,6 +20,7 @@ def available(names):
 EQ_PATHS = available(["fabfilter pro-q 4."])
 LIMITERS = available(["fabfilter pro-l 2."])
 OZONE_PATHS = available(["ozone 12"])
+WAVE_SHELLS = [path for path in available(["waveshell"]) if Path(path).suffix.lower() == ".vst3"]
 
 
 def audio(frames=4099):
@@ -119,3 +120,43 @@ def test_native_ozone_editor_reopens_and_worker_exits_cleanly(path):
         result = chain.process(audio())
         assert np.isfinite(result).all()
     assert worker_process.exitcode == 0
+
+
+@pytest.fixture(scope="module")
+def waves_descriptions():
+    if not WAVE_SHELLS:
+        pytest.skip("Install a Waves VST3 WaveShell or set PYAUDIOHOST_TEST_PLUGINS")
+    return [item for path in WAVE_SHELLS for item in inspect_plugin(path)]
+
+
+def test_native_waves_shell_scan_lists_individual_effects(waves_descriptions):
+    assert len(waves_descriptions) > 1
+    result = scan_plugins(WAVE_SHELLS)
+    expected = [item for item in waves_descriptions if not item.is_instrument]
+    assert result.plugins == expected and not result.errors
+    assert len({(item.path, item.id) for item in expected}) == len(expected)
+
+
+@pytest.mark.parametrize("name", ["CLA-76 Mono", "CLA-76 Stereo", "API-2500 Stereo", "NS1 Stereo"])
+def test_native_waves_selected_class_state_and_render(waves_descriptions, name):
+    description = next((item for item in waves_descriptions if item.name == name), None)
+    if description is None:
+        pytest.skip(f"Install Waves {name}")
+    source = audio(2049)
+    with PluginChain([description], block_size=256) as chain:
+        plugin = chain.plugins[0]
+        process = plugin._worker._process
+        assert plugin.description.id == description.id
+        assert plugin.name == name
+        assert plugin.parameters()
+        state = plugin.save_state()
+        assert state
+        plugin.load_state(state)
+        streamed = chain.process(source)
+        assert streamed.shape == source.shape and np.isfinite(streamed).all()
+        progress = []
+        rendered = chain.render(source, progress=progress.append)
+        assert rendered.shape == source.shape and np.isfinite(rendered).all()
+        assert np.max(np.abs(rendered)) > 1e-6
+        assert progress[0] == 0 and progress[-1] == 1
+    assert process.exitcode == 0

@@ -69,3 +69,19 @@ def test_scan_reports_errors_without_stopping(tmp_path, monkeypatch):
     result = scan_plugins(tmp_path)
     assert len(result.plugins) == 1 and result.plugins[0].name == "Good"
     assert str(first) in result.errors
+
+
+def test_scan_keeps_all_effect_classes_from_one_shell(tmp_path, monkeypatch):
+    from pyaudiohost import PluginDescription, discovery
+
+    shell = tmp_path / "WaveShell.vst3"
+    shell.touch()
+    effects = [
+        PluginDescription("vst3:mono", "Effect Mono", str(shell), "vst3"),
+        PluginDescription("vst3:stereo", "Effect Stereo", str(shell), "vst3"),
+    ]
+    instrument = PluginDescription("vst3:synth", "Synth", str(shell), "vst3", is_instrument=True)
+    monkeypatch.setattr(discovery, "inspect_plugin", lambda path, **kwargs: effects + [instrument])
+    result = scan_plugins(shell)
+    assert result.plugins == effects and not result.errors
+    assert scan_plugins(shell, include_instruments=True).plugins == effects + [instrument]

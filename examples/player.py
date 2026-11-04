@@ -12,7 +12,6 @@ File I/O, audio output and this Tk interface are intentionally outside the libra
 from __future__ import annotations
 
 import queue
-import sys
 import threading
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
@@ -20,8 +19,9 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from _audio_session import PlaybackSession
+from _plugin_catalog import choice_labels, discover_plugin_choices, inspect_effects
 
-from pyaudiohost import find_plugin_paths, inspect_plugin
+from pyaudiohost import PluginDescription
 
 
 class Player:
@@ -33,6 +33,8 @@ class Player:
         self.cancel = threading.Event()
         self.closing = False
         self.dragging = False
+        self.plugin_choices = {}
+        self.scan_errors = {}
         root.title("pyaudiohost · Plugin player")
         root.geometry("1000x630")
         root.minsize(800, 520)
@@ -117,8 +119,11 @@ class Player:
         self.progress = ttk.Progressbar(panel, maximum=1)
         self.progress.pack(fill="x", pady=(12, 6))
         self.status = tk.StringVar(value="Discovering plugins… Editors run in separate processes.")
-        ttk.Label(panel, textvariable=self.status).pack(fill="x")
-        self.submit(self.discover, callback=self.discovered)
+        status_row = ttk.Frame(panel)
+        status_row.pack(fill="x")
+        ttk.Label(status_row, textvariable=self.status).pack(side="left", fill="x", expand=True)
+        ttk.Button(status_row, text="Scan details…", command=self.scan_details).pack(side="right")
+        self.submit(discover_plugin_choices, callback=self.discovered)
         root.after(100, self.tick)
 
     def submit(self, function, *args, callback=None):
@@ -134,30 +139,26 @@ class Player:
 
         future.add_done_callback(done)
 
-    def discover(self):
-        paths = find_plugin_paths()
-        paths.sort(
-            key=lambda item: (
-                "fabfilter" not in str(item).lower(),
-                "pro-q 4" not in str(item).lower(),
-                item.suffix.lower() != ".vst3",
-                str(item),
-            )
+    def discovered(self, result):
+        choices, self.scan_errors = result
+        self.plugin_choices = {**choices, **self.plugin_choices}
+        self.candidates["values"] = list(self.plugin_choices)
+        if self.plugin_choices and not self.path.get():
+            self.path.set(next(iter(self.plugin_choices)))
+        issues = (
+            f" {len(self.scan_errors)} scan issue(s); see Scan details." if self.scan_errors else ""
         )
-        choices = [str(path) for path in paths if path.suffix.lower() != ".aaxplugin"]
-        if sys.platform == "darwin":
-            choices.extend(
-                item.id for item in inspect_plugin("au:system") if not item.is_instrument
-            )
-        return choices
-
-    def discovered(self, choices):
-        self.candidates["values"] = choices
-        if choices:
-            self.path.set(choices[0])
         self.status.set(
-            f"Found {len(choices)} plugin candidates. Open audio to begin. AAX is probe only."
+            f"Found {len(self.plugin_choices)} choices, including shell effects."
+            f" Open audio to begin.{issues}"
         )
+
+    def scan_details(self):
+        if self.scan_errors:
+            details = "\n\n".join(f"{path}\n{error}" for path, error in self.scan_errors.items())
+        else:
+            details = "No discovery errors. WaveShell entries include their individual effects."
+        messagebox.showinfo("Plugin discovery", details, parent=self.root)
 
     def choose_audio(self):
         path = filedialog.askopenfilename(
@@ -186,10 +187,70 @@ class Player:
             self.path.set(path)
 
     def add_plugin(self):
-        path = self.path.get().strip()
-        if path:
-            self.status.set("Loading plugin…")
-            self.submit(self.session.add_plugin, path, callback=self.added)
+        label = self.path.get().strip()
+        target = self.plugin_choices.get(label, label)
+        if isinstance(target, PluginDescription):
+            self.load_plugin(target)
+        elif target:
+            self.status.set("Inspecting plugin classes…")
+            self.submit(inspect_effects, target, callback=self.inspected)
+
+    def inspected(self, descriptions):
+        choices = choice_labels(descriptions)
+        self.plugin_choices.update(choices)
+        self.candidates["values"] = list(self.plugin_choices)
+        if len(descriptions) == 1:
+            self.path.set(next(iter(choices)))
+            self.load_plugin(descriptions[0])
+            return
+        self.status.set(f"Found {len(descriptions)} effects in this module. Select one to load.")
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Select an effect")
+        dialog.geometry("650x440")
+        dialog.transient(self.root)
+        panel = ttk.Frame(dialog, padding=12)
+        panel.pack(fill="both", expand=True)
+        ttk.Label(
+            panel, text="This module contains multiple effects. Select the one to load."
+        ).pack(anchor="w")
+        query = tk.StringVar()
+        search = ttk.Entry(panel, textvariable=query)
+        search.pack(fill="x", pady=(8, 0))
+        listing = tk.Listbox(panel, exportselection=False)
+        listing.pack(fill="both", expand=True, pady=8)
+        visible = []
+
+        def filtered(*_):
+            visible[:] = [
+                item for item in descriptions if query.get().casefold() in item.name.casefold()
+            ]
+            listing.delete(0, "end")
+            for item in visible:
+                listing.insert("end", f"{item.name} ({item.format.upper()}) · {item.vendor}")
+            if visible:
+                listing.selection_set(0)
+
+        def selected(*_):
+            selection = listing.curselection()
+            if selection:
+                description = visible[selection[0]]
+                self.path.set(next(label for label, item in choices.items() if item == description))
+                dialog.destroy()
+                self.load_plugin(description)
+
+        query.trace_add("write", filtered)
+        listing.bind("<Double-Button-1>", selected)
+        listing.bind("<Return>", selected)
+        buttons = ttk.Frame(panel)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="Load effect", command=selected).pack(side="right")
+        ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right", padx=8)
+        filtered()
+        search.focus_set()
+
+    def load_plugin(self, description):
+        self.status.set(f"Loading {description.name}…")
+        self.submit(self.session.add_plugin, description, callback=self.added)
 
     def added(self, plugin):
         self.refresh_chain()

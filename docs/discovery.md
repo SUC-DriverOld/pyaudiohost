@@ -54,6 +54,37 @@ includes their metadata, but the host remains an audio-effect host without MIDI
 input. `ScanResult` has `plugins`, `errors` keyed by candidate path, and
 `aax_reports` when requested. A failing candidate does not stop the entire scan.
 
+## Waves WaveShell modules
+
+A Waves installation can expose many effects through a single WaveShell module.
+On the local Windows V16 installation, the discovered VST3 path is
+`C:\Program Files\Common Files\VST3\WaveShell1-VST3 16.0_x64.vst3`.
+Its factory exposes 75 effect classes, including distinct mono/stereo variants.
+The count and path depend on the installed Waves version and products.
+
+`find_plugin_paths()` returns the WaveShell path; it does not expand that path
+into effect names. Use `inspect_plugin()` or `scan_plugins()` to enumerate the
+classes, and pass the selected description when loading:
+
+```python
+from pyaudiohost import inspect_plugin, load_plugin
+
+if __name__ == "__main__":
+    shell_path = r"C:\Program Files\Common Files\VST3\WaveShell1-VST3 16.0_x64.vst3"
+    effects = inspect_plugin(shell_path)
+    selected = next(item for item in effects if item.name == "CLA-76 Stereo")
+    with load_plugin(selected) as plugin:
+        plugin.prepare(48000, 1024, 2)
+        plugin.open_editor()
+        input("Press Enter to close the editor...")
+```
+
+Retain both the module path and class ID in application plugin catalogs. Many
+classes share the same path, so deduplicating descriptions by path loses effects.
+Loading the shell path alone selects the backend's first effect; a description
+or `plugin_id=selected.id` selects the intended class. The standalone player
+expands WaveShell names and offers class selection for manually added modules.
+
 ## Audio Units
 
 On macOS:

@@ -30,6 +30,11 @@ OS window movement; main Ozone/Maximizer have GUI reopen/clean-exit regressions.
 The backend accepts the SDK-default `kNotImplemented` from `setProcessing()` while
 still checking actual processing results and other initialization failures.
 
+The local Waves V16 VST3 WaveShell enumerates 75 effect classes. CLA-76 Mono,
+CLA-76 Stereo, API-2500 Stereo, and NS1 Stereo have passed exact class selection,
+parameter/state access, streaming, offline rendering, and clean worker shutdown.
+This does not establish compatibility for every Waves effect or version.
+
 No local AU, macOS Cocoa, or Linux plugin/editor compatibility result is claimed.
 Those paths require testing with matching installed plugins and native desktops.
 Configured CI covers general Python logic and builds on Windows/macOS/Linux; native
