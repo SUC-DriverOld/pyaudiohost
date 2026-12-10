@@ -35,7 +35,7 @@ def test_vst3_fixture_zero_inputs_stereo_notes_and_native_block_offsets():
     if not path:
         pytest.skip("Set PYAUDIOHOST_TEST_INSTRUMENT_VST3 to the reference Fixture.vst3")
     description = next(item for item in inspect_plugin(path) if item.name == "Fixture Synth")
-    with Plugin(description) as plugin:
+    with Plugin(description, mode="dedicated") as plugin:
         plugin.prepare(48000, 32, 2)
         source = np.full((2, 96), 9, np.float32)
         result = plugin.process(
@@ -88,7 +88,7 @@ def test_vst3_fixture_render_and_cancel_preserve_live_notes_and_close_copies(mon
         return copy
 
     monkeypatch.setattr(Plugin, "clone", clone)
-    with Plugin(description) as plugin:
+    with Plugin(description, mode="dedicated") as plugin:
         plugin.prepare(48000, 32, 2)
         source = np.zeros((2, 96), np.float32)
         np.testing.assert_array_equal(plugin.process(source, midi=[MidiNote(60, 0.5)]), 0.5)
