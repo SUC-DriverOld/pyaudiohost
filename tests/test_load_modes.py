@@ -4,6 +4,7 @@ import os
 import struct
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -82,7 +83,7 @@ def test_clone_retains_resolved_interpreter(windows_x64, tmp_path, monkeypatch, 
     class Worker:
         def __init__(self, format, path, plugin_id, *, timeout, executable, dedicated):
             opened.append(executable)
-            self.initial = dict(id="vst2:01", name="Effect", path=str(path), format=format)
+            self.initial = {"id": "vst2:01", "name": "Effect", "path": str(path), "format": format}
             self.timeout = timeout
 
         def request(self, op, *args, **kwargs):
@@ -244,6 +245,7 @@ def test_mixed_chain_restore_and_borrowed_instance(installed_eq):
 
 def test_native_worker_threads(monkeypatch):
     import threading
+
     from pyaudiohost import _native
 
     calls = {}
@@ -252,7 +254,7 @@ def test_native_worker_threads(monkeypatch):
         calls[op] = os.getpid(), threading.get_ident()
 
     class Backend:
-        description = {}
+        description: ClassVar[dict] = {}
         window = None
 
         def timing(self):

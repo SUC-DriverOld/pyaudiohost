@@ -1,10 +1,13 @@
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
-from types import SimpleNamespace
 from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
@@ -13,7 +16,7 @@ from pyaudiohost.errors import AudioHostError, HostTimeoutError
 
 
 class Backend:
-    description = {}
+    description: ClassVar[dict] = {}
     window = None
 
     def __init__(self, _format, _path, _plugin_id):
@@ -256,7 +259,7 @@ def test_fork_with_active_native_worker(monkeypatch):
                         worker.request("ping")
                     with pytest.raises(AudioHostError, match="spawn.*exec"):
                         _native.NativeWorker("test", "child", timeout=1)
-                except BaseException:
+                except BaseException:  # noqa: BLE001 -- relay failures from the worker thread.
                     import traceback
 
                     traceback.print_exc()
@@ -267,3 +270,33 @@ def test_fork_with_active_native_worker(monkeypatch):
         assert worker.request("ping")
     finally:
         worker.close()
+
+
+_EXIT_SCRIPT = """
+import sys, time
+from pyaudiohost import Plugin, _native
+
+class Backend:
+    description = {"id": "vst2:01", "name": "Effect", "path": "x", "format": "vst2"}
+    window = None
+    def timing(self): return {}
+    def idle(self): pass
+    def close(self):
+        time.sleep(0.2)
+        open(sys.argv[1], "w").close()
+
+_native._backend = lambda *args: Backend()
+plugin = Plugin.__new__(Plugin)
+Plugin.__init__.__globals__["resolve_mode"] = lambda *args: ("native", None)
+Plugin.__init__(plugin, "effect.vst3")
+"""
+
+
+@pytest.mark.skipif(_native._MAC, reason="The Cocoa owner requires a running main loop")
+def test_unclosed_native_plugin_is_closed_at_exit(tmp_path):
+    marker = tmp_path / "closed"
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run(
+        [sys.executable, "-c", _EXIT_SCRIPT, str(marker)], check=True, timeout=20, cwd=root
+    )
+    assert marker.exists()

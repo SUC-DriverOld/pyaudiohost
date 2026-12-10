@@ -1,13 +1,20 @@
+import importlib.util
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from examples.smoke_plugins import _drag_target
 from pyaudiohost.backends import _window_cocoa
 from pyaudiohost.backends.au import AUBackend
 from pyaudiohost.backends.vst2 import VST2Backend
 from pyaudiohost.backends.vst3 import VST3Backend
+
+_spec = importlib.util.spec_from_file_location(
+    "smoke_plugins", Path(__file__).resolve().parents[1] / "examples/smoke_plugins.py"
+)
+smoke_plugins = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(smoke_plugins)
 
 
 @pytest.mark.parametrize("backend", [VST2Backend, VST3Backend, AUBackend])
@@ -51,6 +58,6 @@ def test_drag_targets_instance_even_when_editors_share_a_thread():
     for hwnd in (0x20002, 0x10001):
         worker = Mock()
         worker.request.return_value = hwnd
-        assert _drag_target(SimpleNamespace(_worker=worker), user) == (hwnd, 32)
+        assert smoke_plugins._drag_target(SimpleNamespace(_worker=worker), user) == (hwnd, 32)
         worker.request.assert_called_once_with("editor_hwnd")
         assert user.GetWindowThreadProcessId.call_args.args[0] == hwnd

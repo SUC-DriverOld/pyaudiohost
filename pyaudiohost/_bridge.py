@@ -44,7 +44,7 @@ def _accept(listener, process, deadline):
         listener.settimeout(min(0.1, _remaining(deadline)))
         try:
             peer, _ = listener.accept()
-        except socket.timeout:
+        except TimeoutError:
             continue
         peer.setblocking(True)
         return peer
@@ -167,8 +167,10 @@ def launch_bridge(executable, timeout):
                         bootstrap_args = [
                             "-E",
                             "-c",
-                            "import sys; sys.path[:] = [p for p in sys.path if p]; "
-                            "import runpy; runpy.run_module('pyaudiohost._bridge', run_name='__main__')",
+                            (
+                                "import sys; sys.path[:] = [p for p in sys.path if p]; "
+                                "import runpy; runpy.run_module('pyaudiohost._bridge', run_name='__main__')"
+                            ),
                         ]
                     process = subprocess.Popen(
                         [python, *bootstrap_args, str(port)], stdin=subprocess.PIPE

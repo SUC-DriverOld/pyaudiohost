@@ -16,9 +16,9 @@ from pathlib import Path
 import numpy as np
 
 from ._channels import adapt_channels, audio_array, bus_config, channel_count
-from ._render import check_cancel, render_blocks
 from ._modes import resolve_mode, validate_mode
-from ._native import NativeWorker
+from ._native import NativeWorker, finalize_worker
+from ._render import check_cancel, render_blocks
 from ._shared import SharedWorker
 from ._worker import Worker
 from .discovery import PluginDescription, plugin_format
@@ -105,7 +105,7 @@ class Plugin:
         self._bridge_python = executable if executable is not None else bridge_python
         if self.effective_mode == "native":
             self._worker = NativeWorker(format, target, plugin_id, timeout=timeout)
-            self._native_finalizer = weakref.finalize(self, self._worker._begin_close)
+            self._native_finalizer = weakref.finalize(self, finalize_worker, self._worker)
         elif self.effective_mode == "dedicated" and executable is None:
             self._worker = Worker(format, target, plugin_id, timeout=timeout)
         else:

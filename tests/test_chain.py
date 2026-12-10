@@ -16,7 +16,8 @@ from pyaudiohost import AudioHostError, PluginDescription, host
 class DelayEffect:
     instances: ClassVar[list] = []
 
-    def __init__(self, path, **kwargs):
+    def __init__(self, path, *, bridge_python=None, **kwargs):
+        self.bridge_python = bridge_python
         self.description = (
             path
             if isinstance(path, PluginDescription)
@@ -74,6 +75,7 @@ class DelayEffect:
     def snapshot(self):
         return {
             "instance_id": self.id,
+            "mode": "native",
             "plugin": self.description.to_dict(),
             "bypassed": self.bypassed,
             "state": base64.b64encode(self.save_state()).decode(),
@@ -298,12 +300,6 @@ def test_render_close_failure_releases_all_clones_and_render_lock(monkeypatch):
 
 
 def test_restore_uses_trusted_bridge_by_instance_id(monkeypatch):
-    class RecordedEffect(DelayEffect):
-        def __init__(self, path, *, bridge_python=None, **kwargs):
-            super().__init__(path, **kwargs)
-            self.bridge_python = bridge_python
-
-    monkeypatch.setattr(host, "Plugin", RecordedEffect)
     with host.PluginChain(bridge_python="chain-default") as chain:
         first = chain.add_plugin("0", bridge_python="first-override")
         second = chain.add_plugin("0", bridge_python="second-override")

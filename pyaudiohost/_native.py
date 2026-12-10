@@ -5,7 +5,8 @@ import queue
 import sys
 import threading
 import time
-from concurrent.futures import CancelledError, Future, TimeoutError as FutureTimeout
+from concurrent.futures import CancelledError, Future
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import ExitStack
 
 from ._worker import _backend, _platform_init
@@ -27,6 +28,12 @@ def _check_native_process():
             "Native hosting was initialized before fork. Use the multiprocessing "
             "'spawn' start method or exec a fresh process."
         )
+
+
+def finalize_worker(worker):
+    """Close an unreferenced handle and wait for teardown, including at interpreter exit."""
+    if not _inherited_native_state():
+        worker.close()
 
 
 def _error(exc):
@@ -224,7 +231,7 @@ class NativeWorker:
         )
 
     def _begin_close(self, error=None):
-        if _inherited_native_state():  # Also called by the weakref finalizer.
+        if _inherited_native_state():
             return
         with self._state:
             if error is not None and self._failure is None:
@@ -236,6 +243,7 @@ class NativeWorker:
 
     def _fail_startup(self, ready, operation, exc):
         error = _error(exc)
+        # An owner-thread load has no other waiter to report its deadline.
         if time.monotonic() >= self._startup_deadline and not isinstance(exc, HostTimeoutError):
             error = _timeout_error(operation, exc)
         self._begin_close(error)
@@ -247,10 +255,9 @@ class NativeWorker:
         self._ui_ident = threading.get_ident()
         self._ui_depth += 1
         try:
+            # A caller that timed out has already closed this worker.
             if self.closed:
                 raise self._failure or self._unavailable()
-            if time.monotonic() >= self._startup_deadline:
-                raise _timeout_error("load")
             if _MAC:
                 from .backends._window_cocoa import application
 
@@ -267,7 +274,7 @@ class NativeWorker:
             if time.monotonic() >= self._startup_deadline:
                 raise _timeout_error("load")
             self._ready.set_result(self._instance.initial)
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 -- report UI-thread startup failures to the caller.
             self._fail_startup(self._ready, "load", exc)
         finally:
             self._ui_depth -= 1
@@ -278,15 +285,13 @@ class NativeWorker:
         com = None
         try:
             com = _platform_init(audio=True)
-            if time.monotonic() >= self._startup_deadline:
-                raise _timeout_error("initialize audio")
             self._audio_ready.set_result(None)
             while True:
                 call = self._audio_queue.get()
                 if call is None:
                     break
                 self._execute(call)
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 -- report audio-thread failures to the caller.
             if self._audio_ready.done():
                 self._begin_close(exc)
             else:
@@ -323,7 +328,7 @@ class NativeWorker:
                 if self.closed:
                     raise self._unavailable()
                 value = instance.invoke_locked(operation, args, kwargs)
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 -- return backend errors through the request future.
                 error = exc
             if time.monotonic() >= deadline:
                 self._begin_close()
@@ -366,7 +371,7 @@ class NativeWorker:
                 call = None
             if self._instance is not None and not self.closed:
                 self._instance.service()
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 -- a UI turn failure closes this instance only.
             self._begin_close(exc)
         finally:
             self._ui_depth -= 1
@@ -387,7 +392,7 @@ class NativeWorker:
                 if self._timer is not None:
                     cleanup.callback(self._timer.invalidate)
                     self._timer = None
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 -- report disposal failures to close().
             self._finished.set_exception(_error(exc))
         else:
             self._finished.set_result(None)

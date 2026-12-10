@@ -3,9 +3,6 @@
 #include "xdg-shell-client-protocol.h"
 #include <wayland-client.h>
 #include <sys/mman.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <string>
 #include <unistd.h>
 #include <cstdlib>
 #include <cstdio>
@@ -136,25 +133,7 @@ static void render(void* window, wl_display* display, wl_display* observer = nul
     require(wl_display_roundtrip(display) >= 0, "editor detach");
 }
 
-static void adoptSocket() {
-    const char* runtime = std::getenv("XDG_RUNTIME_DIR");
-    const char* name = std::getenv("WAYLAND_DISPLAY");
-    require(runtime && name, "test compositor address");
-    std::string path = *name == '/' ? name : std::string(runtime) + "/" + name;
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    require(path.size() < sizeof(address.sun_path), "test socket path length");
-    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    require(fd >= 0 && connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0,
-            "inherited compositor connection");
-    setenv("WAYLAND_SOCKET", std::to_string(fd).c_str(), 1);
-    unsetenv("WAYLAND_DISPLAY");
-    setenv("XDG_RUNTIME_DIR", "/nonexistent-pyaudiohost", 1);
-}
-
 int main(int argc, char** argv) {
-    if (argc == 2 && !std::strcmp(argv[1], "--inherited")) adoptSocket();
     bool input = argc == 2 && !std::strcmp(argv[1], "--input");
     for (int i = 0; i < 2; ++i) {
         auto* first = pah_wl_connect();

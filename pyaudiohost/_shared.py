@@ -3,15 +3,16 @@
 import io
 import itertools
 import math
-import pickle
 import os
+import pickle
 import queue
 import subprocess
 import threading
 import time
 import weakref
-from concurrent.futures import Future, TimeoutError as FutureTimeout
-from contextlib import nullcontext
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import suppress
 
 import numpy as np
 
@@ -19,27 +20,6 @@ from .errors import AudioHostError, HostCrashedError, HostTimeoutError
 
 _pool = {}
 _pool_lock = threading.Lock()
-_fork_bridges = weakref.WeakSet()
-_fork_lock = threading.Lock() if hasattr(os, "register_at_fork") else nullcontext()
-
-
-def _after_fork_child():
-    global _pool, _pool_lock, _fork_bridges
-    for bridge in _fork_bridges:
-        # Only close this process's descriptor. Socket shutdown also affects the parent.
-        bridge.connection.close()
-    _pool = {}
-    _pool_lock = threading.Lock()
-    _fork_bridges = weakref.WeakSet()
-    _fork_lock.release()
-
-
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(
-        before=_fork_lock.acquire,
-        after_in_parent=_fork_lock.release,
-        after_in_child=_after_fork_child,
-    )
 
 
 def _restore_array(dtype, shape, data, scalar):
@@ -83,11 +63,7 @@ class _Bridge:
         self.stopping = threading.Event()
         self.pending = {}
         self.outgoing = queue.Queue()
-        # Keep partially initialized handshake sockets out of concurrent fork children.
-        with _fork_lock:
-            self.process, self.connection = launch_bridge(executable, timeout)
-            if hasattr(os, "register_at_fork"):
-                _fork_bridges.add(self)
+        self.process, self.connection = launch_bridge(executable, timeout)
         try:
             threading.Thread(target=self._receive, daemon=True).start()
             threading.Thread(target=self._send, daemon=True).start()
@@ -108,8 +84,7 @@ class _Bridge:
             self.outgoing.put(None)
         for future in pending.values():
             future.set_exception(HostCrashedError(reason))
-        with _fork_lock:
-            self.connection.close()
+        self.connection.close()
 
     def _reply(self, serial, ok, value):
         with self.lock:
@@ -121,7 +96,7 @@ class _Bridge:
         try:
             while not self.dead.is_set():
                 self._reply(*self.connection.recv())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- any receive failure disconnects the bridge.
             self._lost(exc)
 
     def _send(self):
@@ -138,9 +113,9 @@ class _Bridge:
                     _send_control(self.connection, frame)
                 except (EOFError, OSError):
                     raise
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 -- reply with serialization errors for this request.
                     self._reply(serial, False, str(exc))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- any send failure disconnects the bridge.
             self._lost(exc)
 
     def _lost(self, exc):
@@ -357,7 +332,7 @@ class _Session:
                 raise AudioHostError(self.fault)
             else:
                 value = self.instance.invoke(*payload)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- serialize native errors across IPC.
             self.reply(serial, False, f"{type(exc).__name__}: {exc}")
         else:
             self.reply(serial, True, value)
@@ -368,7 +343,7 @@ class _Session:
             from ._worker import _platform_init
 
             com = _platform_init(audio=True)
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 -- report audio-thread startup failures.
             self._ready.set_exception(
                 AudioHostError(f"Audio thread initialization failed: {type(exc).__name__}: {exc}")
             )
@@ -428,7 +403,7 @@ def serve_bridge(control):
                     _send_control(control, frame)
                 except (OSError, EOFError):
                     raise
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 -- reply with serialization errors for this request.
                     control.send((frame[0], False, f"Cannot serialize bridge response: {exc}"))
         except (OSError, EOFError):
             disconnected()
@@ -444,14 +419,10 @@ def serve_bridge(control):
                 instance = Instance(*payload)
                 try:
                     sessions[ident] = _Session(instance, main, reply)
-                except BaseException as open_error:
-                    try:
+                except BaseException:
+                    # Report the open failure. A cleanup failure here has no separate remedy.
+                    with suppress(Exception):
                         instance.close()
-                    except Exception as close_error:
-                        raise AudioHostError(
-                            f"{open_error} (instance cleanup failed: {type(close_error).__name__}: "
-                            f"{close_error})"
-                        ) from open_error
                     raise
                 reply(serial, True, instance.initial)
             elif action == "scan":
@@ -462,7 +433,7 @@ def serve_bridge(control):
                 sessions[ident].commands.put(frame)
             else:
                 raise AudioHostError(f"Unknown bridge command {action!r}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- serialize command errors across IPC.
             reply(serial, False, f"{type(exc).__name__}: {exc}")
 
     com = _platform_init()
@@ -477,7 +448,7 @@ def serve_bridge(control):
                     if session.fault is None:
                         try:
                             session.instance.service()
-                        except Exception as exc:
+                        except Exception as exc:  # noqa: BLE001 -- isolate one instance's UI failure from the bridge.
                             session.fault = f"Plugin UI service failed: {exc}"
                 deadline = time.monotonic() + 0.01
             try:

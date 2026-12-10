@@ -135,7 +135,9 @@ def linux_bundle_binary(path):
         if binary.is_file() and host in _binary_arches(binary)
     ]
     if len(matches) != 1:
-        raise AudioHostError(f"Expected one Linux binary for {host} in {path}, found {len(matches)}")
+        raise AudioHostError(
+            f"Expected one Linux binary for {host} in {path}, found {len(matches)}"
+        )
     return matches[0]
 
 

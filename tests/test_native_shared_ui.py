@@ -2,6 +2,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from typing import ClassVar
 
 import pytest
 
@@ -13,7 +14,7 @@ def test_native_workers_share_ui_through_concurrent_and_reentrant_loads(monkeypa
     closed_on = {}
 
     class Backend:
-        description = {}
+        description: ClassVar[dict] = {}
         window = None
 
         def __init__(self, _format, path, _plugin_id):

@@ -38,6 +38,7 @@ def test_bridge_uses_loaded_package_and_runtime_dependency_path(tmp_path, monkey
 
 def test_frozen_application_uses_multiprocessing_spawn(monkeypatch):
     from unittest.mock import Mock
+
     import pytest
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)

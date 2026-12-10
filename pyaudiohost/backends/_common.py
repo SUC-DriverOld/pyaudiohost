@@ -13,7 +13,7 @@ import numpy as np
 from ..errors import AudioHostError
 
 P = C.c_void_p
-I = C.c_int32  # noqa: E741 -- signed 32-bit VST ABI type
+I = C.c_int32
 U = C.c_uint32
 F = C.c_float
 D = C.c_double

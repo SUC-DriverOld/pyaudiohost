@@ -5,7 +5,6 @@ import os
 import sys
 import threading
 
-from .. import _worker
 from ..errors import AudioHostError
 from ._com import IDS, Interface, InterfaceView
 from ._common import I, P
@@ -15,18 +14,10 @@ _library_lock = threading.Lock()
 _library = None
 
 
-def bridge_needs_display():
-    return _worker._wayland_socket_only and not os.environ.get("WAYLAND_DISPLAY")
-
-
 def session_available():
-    if bridge_needs_display():
-        return False
     return bool(
         os.environ.get("WAYLAND_DISPLAY")
-        or os.environ.get("WAYLAND_SOCKET")
         or os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
-        or (_library is not None and _library.pah_wl_has_inherited_session())
     )
 
 
@@ -39,7 +30,6 @@ def library():
             try:
                 lib = C.CDLL(name, use_errno=True)
                 for symbol, args, result in (
-                    ("has_inherited_session", [], I),
                     ("create", [C.c_char_p, I, I], P),
                     ("poll", [P, out, out], I),
                     ("resize", [P, I, I], None),

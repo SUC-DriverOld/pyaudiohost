@@ -449,9 +449,7 @@ class PluginChain:
             raise AudioHostError("Invalid plugin chain audio configuration")
         with self._lock:
             interpreters = {
-                p.id: p.bridge_python
-                for p in self._plugins
-                if getattr(p, "bridge_python", None) is not None
+                p.id: p.bridge_python for p in self._plugins if p.bridge_python is not None
             }
         if bridge_pythons is not None:
             interpreters.update(bridge_pythons)
@@ -558,7 +556,7 @@ class PluginChain:
             with self._lock:
                 rate, block, channels = self.sample_rate, self.block_size, self.channels
                 snapshots = [
-                    (plugin.snapshot(), getattr(plugin, "bridge_python", self.bridge_python))
+                    (plugin.snapshot(), plugin.bridge_python)
                     for plugin in self._plugins
                     if not plugin.bypassed
                 ]
@@ -567,7 +565,7 @@ class PluginChain:
                     raise AudioHostError("Render cancelled")
                 clone = Plugin(
                     PluginDescription(**item["plugin"]),
-                    mode=item.get("mode", self.mode),
+                    mode=item["mode"],
                     bridge_python=bridge_python,
                 )
                 cleanup.callback(clone.close)

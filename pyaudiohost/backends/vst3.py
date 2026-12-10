@@ -5,9 +5,9 @@ from __future__ import annotations
 import ctypes as C
 import os
 import queue
-import threading
 import struct
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -27,9 +27,19 @@ from ._com import (
     query,
     release,
 )
-from ._common import D, I, P, U, bundle_binary, channel_pointers, check, text, utf16
+from ._common import (
+    D,
+    I,
+    P,
+    U,
+    bundle_binary,
+    channel_pointers,
+    check,
+    text,
+    unload_library,
+    utf16,
+)
 from ._vst3_events import EventList
-from ._common import unload_library
 from ._window import NativeWindow, Rect
 
 
@@ -852,13 +862,6 @@ class VST3Backend:
         def supports(platform):
             return call(view, 3, I, (C.c_char_p,), (platform,)) == 0
 
-        if _wayland.bridge_needs_display() and (
-            not os.environ.get("DISPLAY") or not supports(NativeWindow.platform_type)
-        ):
-            raise AudioHostError(
-                "A bridged editor cannot use the application's WAYLAND_SOCKET. "
-                "Set WAYLAND_DISPLAY for the bridge or load the plugin in native mode."
-            )
         if sys.platform.startswith("linux") and _wayland.session_available():
             if supports(_wayland.NativeWindow.platform_type):
                 try:

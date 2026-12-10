@@ -12,7 +12,6 @@ import weakref
 
 from .errors import AudioHostError, HostCrashedError, HostTimeoutError
 
-
 if sys.platform == "win32":
     import ctypes
 
@@ -23,14 +22,9 @@ if sys.platform == "win32":
     _ole32.CoUninitialize.restype = None
 
 
-_wayland_socket_only = False
-
-
 def _prepare_bridge_environment():
-    # WAYLAND_SOCKET names an already-connected FD in the parent process.
-    global _wayland_socket_only
-    if sys.platform.startswith("linux") and os.environ.pop("WAYLAND_SOCKET", None) is not None:
-        _wayland_socket_only = not os.environ.get("WAYLAND_DISPLAY")
+    # WAYLAND_SOCKET names an already-connected FD that belongs to the parent process.
+    os.environ.pop("WAYLAND_SOCKET", None)
 
 
 def _platform_init(audio=False):

@@ -370,7 +370,6 @@ def scan_plugins(
     Use a ``__main__`` guard when starting a scan from an application script.
     """
     result = ScanResult()
-    options = {"bridge_python": bridge_python} if bridge_python is not None else {}
     for path in find_plugin_paths(paths):
         try:
             if path.suffix.lower() == ".aaxplugin":
@@ -379,7 +378,7 @@ def scan_plugins(
                 continue
             result.plugins.extend(
                 item
-                for item in inspect_plugin(path, timeout=timeout, **options)
+                for item in inspect_plugin(path, timeout=timeout, bridge_python=bridge_python)
                 if include_instruments or not item.is_instrument
             )
         except AudioHostError as error:

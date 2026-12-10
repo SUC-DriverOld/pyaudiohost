@@ -130,38 +130,13 @@ def test_window_pump_and_per_display_frame_interfaces(linux):
     assert events == [(480, 270), ("close", 9)]
 
 
-def test_inherited_session_survives_consumed_environment(linux):
-    linux.delenv("WAYLAND_DISPLAY")
-    linux.setattr(_wayland, "_library", SimpleNamespace(pah_wl_has_inherited_session=lambda: 1))
-    assert _wayland.session_available()
-    linux.setattr(_wayland, "_library", SimpleNamespace(pah_wl_has_inherited_session=lambda: 0))
-    assert not _wayland.session_available()
-
-
-@pytest.mark.parametrize("named,x11", [(False, False), (False, True), (True, False)])
-def test_bridge_uses_an_independent_display(linux, named, x11):
+def test_application_wayland_socket_is_not_a_session(linux):
     from pyaudiohost import _worker
 
-    linux.setattr(_worker, "_wayland_socket_only", False)
+    linux.delenv("WAYLAND_DISPLAY")
     linux.setenv("WAYLAND_SOCKET", "12")
+    assert not _wayland.session_available()
     linux.setenv("XDG_SESSION_TYPE", "wayland")
-    if not named:
-        linux.delenv("WAYLAND_DISPLAY")
-    if x11:
-        linux.setenv("DISPLAY", ":0")
-    assert _wayland.session_available()  # In-process plugins may adopt the connection.
+    assert _wayland.session_available()
     _worker._prepare_bridge_environment()
     assert "WAYLAND_SOCKET" not in os.environ
-    assert _wayland.session_available() is named
-    linux.setattr(vst3, "NativeWindow", XWindow)
-    linux.setattr(vst3, "call", lambda *args: 0)
-    linux.setattr(_wayland, "library", lambda: SimpleNamespace(pah_wl_create=lambda *args: 1))
-    backend = vst3.VST3Backend.__new__(vst3.VST3Backend)
-    backend.description = {"name": "Effect"}
-    if named or x11:
-        assert isinstance(
-            backend._editor_window(1, 20, 20), _wayland.NativeWindow if named else XWindow
-        )
-    else:
-        with pytest.raises(AudioHostError, match="WAYLAND_DISPLAY"):
-            backend._editor_window(1, 20, 20)

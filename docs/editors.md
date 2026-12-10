@@ -70,10 +70,9 @@ connection. A separate thread services the compositor while the editor opens.
 The host requests server-side decorations where available. On a desktop that
 draws no title bar, use the window manager’s close shortcut or `close_editor()`.
 
-A shared or dedicated bridge opens its own connection using `WAYLAND_DISPLAY`.
-If the application has only an inherited `WAYLAND_SOCKET`, use native mode for
-Wayland editors, or set a named `WAYLAND_DISPLAY` before starting the bridge.
-A bridged VST3 editor that supports X11 can also use `DISPLAY`. Audio processing
+Native Wayland editors connect to the compositor named by `WAYLAND_DISPLAY`
+(`wayland-0` when unset). An application's `WAYLAND_SOCKET` is not used.
+A VST3 editor that supports X11 can also use `DISPLAY`. Audio processing
 works without either display.
 
 VST2 and X11-only VST3 editors require XWayland and a valid `DISPLAY` in a

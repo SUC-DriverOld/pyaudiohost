@@ -1,9 +1,10 @@
 """Verify native audio COM ownership before any implicit pywin32 initialization."""
 
 import ctypes
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -29,7 +30,7 @@ def check_apartments(caller):
         return kind.value, qualifier.value
 
     class Probe:
-        description = {}
+        description: ClassVar[dict] = {}
         window = None
 
         def timing(self):

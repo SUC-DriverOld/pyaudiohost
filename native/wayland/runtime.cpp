@@ -32,7 +32,6 @@ struct Runtime {
     std::unique_ptr<WaylandClientContext> context;
     int serverFd = -1, wakeFd = -1;
     bool stopping = false, failed = false;
-    bool inherited = false;
     std::map<Window*, std::unique_ptr<Window>> windows;
     Connections clients;
 
@@ -51,8 +50,9 @@ struct Runtime {
         if (physical) return;
         wakeFd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         if (wakeFd < 0) fail(errno);
-        const bool adopting = std::getenv("WAYLAND_SOCKET") != nullptr;
-        physical = wl_display_connect(nullptr);
+        // Connect by name so an application's WAYLAND_SOCKET is never consumed.
+        const char* name = std::getenv("WAYLAND_DISPLAY");
+        physical = wl_display_connect(name ? name : "wayland-0");
         if (!physical) fail(errno);
         context = std::make_unique<WaylandClientContext>();
         if (!context->initWayland(physical)) fail(ENODEV);
@@ -62,7 +62,6 @@ struct Runtime {
         serverFd = server.startup(context.get(), forwarded);
         if (serverFd < 0) fail(EIO);
         worker = std::thread([this] { run(); });
-        inherited = adopting;
     }
 
     void commitParents() {
@@ -162,7 +161,7 @@ struct Runtime {
         if (forwarded) wl_event_queue_destroy(std::exchange(forwarded, nullptr));
         if (physical) wl_display_disconnect(std::exchange(physical, nullptr));
         if (wakeFd >= 0) close(std::exchange(wakeFd, -1));
-        stopping = failed = inherited = false;
+        stopping = failed = false;
     }
 
     wl_proxy* proxy(Window* window, wl_display* display, int kind) {
@@ -197,42 +196,30 @@ Runtime& runtime() {
 
 template<class R, class F>
 R accessRuntime(R fallback, bool start, bool changed, F action) noexcept {
+    auto& r = runtime();
+    // Exclude new clients while the last owner wakes and joins the pump.
+    std::lock_guard gate(r.lifecycle);
+    std::unique_lock lock(r.state);
+    R result = fallback;
+    int error = 0;
     try {
-        auto& r = runtime();
-        // Exclude new clients while the last owner wakes and joins the pump.
-        std::lock_guard gate(r.lifecycle);
-        std::unique_lock lock(r.state);
-        R result = fallback;
-        int error = 0;
-        try {
-            if (start) r.start();
-            result = action(r);
-        } catch (const std::system_error& ex) {
-            error = ex.code().value();
-        } catch (const std::bad_alloc&) {
-            error = ENOMEM;
-        } catch (...) {
-            error = EIO;
-        }
-        // An inherited connection cannot be reopened by display name.
-        if (r.windows.empty() && r.clients.empty() && (!r.inherited || r.failed)) r.stop(lock);
-        else if (changed) r.wake();
-        if (error) errno = error;
-        return result;
+        if (start) r.start();
+        result = action(r);
+    } catch (const std::system_error& ex) {
+        error = ex.code().value();
+    } catch (const std::bad_alloc&) {
+        error = ENOMEM;
     } catch (...) {
-        errno = EIO;
-        return fallback;
+        error = EIO;
     }
+    if (r.windows.empty() && r.clients.empty()) r.stop(lock);
+    else if (changed) r.wake();
+    if (error) errno = error;
+    return result;
 }
 } // namespace
 
 #define PAH_EXPORT extern "C" __attribute__((visibility("default")))
-
-PAH_EXPORT int pah_wl_has_inherited_session() noexcept {
-    auto& r = runtime();
-    std::lock_guard lock(r.state);
-    return r.inherited && !r.failed;
-}
 
 PAH_EXPORT void* pah_wl_create(const char* title, int width, int height) noexcept {
     return accessRuntime<void*>(nullptr, true, true, [&](Runtime& r) {
@@ -272,12 +259,7 @@ PAH_EXPORT void* pah_wl_connect() noexcept {
     return accessRuntime<void*>(nullptr, true, true, [](Runtime& r) {
         auto* display = r.server.openClientConnection();
         if (!display) fail(EIO);
-        try {
-            r.clients.try_emplace(display);
-        } catch (...) {
-            r.server.closeClientConnection(display);
-            throw;
-        }
+        r.clients.try_emplace(display);
         return display;
     });
 }
