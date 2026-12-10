@@ -277,3 +277,94 @@ def test_empty_mono_and_invalid_audio():
             chain.render(np.zeros(4), tail_seconds=-1)
     with pytest.raises(AudioHostError, match="closed"):
         chain.process(np.zeros(4))
+
+
+def test_render_close_failure_releases_all_clones_and_render_lock(monkeypatch):
+    with host.PluginChain(["0", "1"]) as chain:
+        original_close = DelayEffect.close
+
+        def close(effect):
+            original_close(effect)
+            if effect is DelayEffect.instances[-1]:
+                raise AudioHostError("clone teardown failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(DelayEffect, "close", close)
+            with pytest.raises(AudioHostError, match="clone teardown failed"):
+                chain.render(signal())
+        assert all(effect.closed for effect in DelayEffect.instances[2:])
+        assert all(not effect.closed for effect in chain.plugins)
+        np.testing.assert_array_equal(chain.render(signal()), signal())
+
+
+def test_restore_uses_trusted_bridge_by_instance_id(monkeypatch):
+    class RecordedEffect(DelayEffect):
+        def __init__(self, path, *, bridge_python=None, **kwargs):
+            super().__init__(path, **kwargs)
+            self.bridge_python = bridge_python
+
+    monkeypatch.setattr(host, "Plugin", RecordedEffect)
+    with host.PluginChain(bridge_python="chain-default") as chain:
+        first = chain.add_plugin("0", bridge_python="first-override")
+        second = chain.add_plugin("0", bridge_python="second-override")
+        state = chain.snapshot()
+        state["plugins"].reverse()
+        for item in state["plugins"]:
+            item["bridge_python"] = "untrusted-snapshot-value"
+        chain.load_state(state)
+        assert [(p.id, p.bridge_python) for p in chain.plugins] == [
+            (second.id, "second-override"),
+            (first.id, "first-override"),
+        ]
+        assert first.closed and second.closed
+    with host.PluginChain(bridge_python="fresh-default") as fresh:
+        fresh.load_state(state, bridge_pythons={first.id: "caller-override"})
+        assert [p.bridge_python for p in fresh.plugins] == ["fresh-default", "caller-override"]
+
+
+def test_close_while_owned_plugin_is_loading(monkeypatch):
+    entered = threading.Event()
+    resume = threading.Event()
+
+    class LoadingEffect(DelayEffect):
+        def __init__(self, path, **kwargs):
+            super().__init__(path, **kwargs)
+            entered.set()
+            assert resume.wait(5)
+
+        def prepare(self, *args, **kwargs):
+            pytest.fail("A closed chain must reject the loaded effect before prepare")
+
+    monkeypatch.setattr(host, "Plugin", LoadingEffect)
+    chain = host.PluginChain()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        addition = executor.submit(chain.add_plugin, "0")
+        try:
+            assert entered.wait(5)
+            chain.close()
+        finally:
+            resume.set()
+        with pytest.raises(AudioHostError, match="closed"):
+            addition.result(timeout=5)
+    assert chain.plugins == ()
+    (effect,) = LoadingEffect.instances
+    assert effect.closed
+
+
+@pytest.mark.parametrize("borrowed", [False, True])
+def test_reentrant_close_during_prepare_preserves_ownership(monkeypatch, borrowed):
+    chain = host.PluginChain()
+
+    class ClosingEffect(DelayEffect):
+        def prepare(self, *args, **kwargs):
+            chain.close()
+            return super().prepare(*args, **kwargs)
+
+    monkeypatch.setattr(host, "Plugin", ClosingEffect)
+    with pytest.raises(AudioHostError, match="closed"):
+        chain.add_plugin(ClosingEffect("0") if borrowed else "0")
+    (effect,) = ClosingEffect.instances
+    assert chain.plugins == ()
+    assert effect.closed == (not borrowed)
+    if borrowed:
+        effect.close()

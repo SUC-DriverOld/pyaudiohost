@@ -79,7 +79,7 @@ def test_native_ozone_prepare_process_state_and_render(path):
     if path is None:
         pytest.skip("Install Ozone 12 or set PYAUDIOHOST_TEST_PLUGINS")
     source = audio(8197)
-    with PluginChain([path], block_size=256) as chain:
+    with PluginChain([path], block_size=256, mode="dedicated") as chain:
         plugin = chain.plugins[0]
         worker_process = plugin._worker._process
         assert plugin.parameters()
@@ -107,7 +107,7 @@ def test_native_ozone_prepare_process_state_and_render(path):
 def test_native_ozone_editor_reopens_and_worker_exits_cleanly(path):
     if path is None:
         pytest.skip("Install Ozone 12 or set PYAUDIOHOST_TEST_PLUGINS")
-    with PluginChain([path]) as chain:
+    with PluginChain([path], mode="dedicated") as chain:
         plugin = chain.plugins[0]
         worker_process = plugin._worker._process
         plugin.open_editor()
@@ -143,7 +143,7 @@ def test_native_waves_selected_class_state_and_render(waves_descriptions, name):
     if description is None:
         pytest.skip(f"Install Waves {name}")
     source = audio(2049)
-    with PluginChain([description], block_size=256) as chain:
+    with PluginChain([description], block_size=256, mode="dedicated") as chain:
         plugin = chain.plugins[0]
         process = plugin._worker._process
         assert plugin.description.id == description.id

@@ -1,4 +1,4 @@
-"""Public plugin handles. Each handle owns an isolated native-code process."""
+"""Public plugin handles. Each handle owns one plugin instance."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import copy
 import math
 import threading
 import uuid
+import weakref
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
@@ -16,6 +17,9 @@ import numpy as np
 
 from ._channels import adapt_channels, audio_array, bus_config, channel_count
 from ._render import check_cancel, render_blocks
+from ._modes import resolve_mode, validate_mode
+from ._native import NativeWorker
+from ._shared import SharedWorker
 from ._worker import Worker
 from .discovery import PluginDescription, plugin_format
 from .errors import AudioHostError, UnsupportedFormatError
@@ -23,10 +27,10 @@ from .midi import MidiNote, validate_notes
 
 
 class Plugin:
-    """One audio effect or instrument hosted in an isolated worker process.
+    """One audio effect or instrument with selectable process isolation.
 
     Supports VST2 and VST3 plugins, plus Audio Units on macOS. Each handle owns
-    its worker and native editor. Use a context manager or call close() when
+    its instance and native editor. Use a context manager or call close() when
     finished. Processing calls block until the worker replies; use one live
     instance per independent audio stream to avoid sharing processing history.
 
@@ -40,6 +44,10 @@ class Plugin:
         PluginDescription. Omit to let the backend select its default class.
     timeout : float, default 30.0
         Worker startup and request timeout in seconds.
+    mode : str, default "native"
+        One of native, separate, dedicated or automatic.
+    bridge_python : str or Path, optional
+        Windows x86 Python interpreter for 32-bit plugins.
 
     Attributes
     ----------
@@ -60,7 +68,8 @@ class Plugin:
     HostCrashedError
         The worker exits or communication fails.
     HostTimeoutError
-        Startup or a request exceeds timeout and the worker is terminated.
+        Startup or a request exceeds its deadline. A synchronous native call
+        on the owning thread reports its timeout when control returns to Python.
     """
 
     def __init__(
@@ -69,8 +78,10 @@ class Plugin:
         *,
         plugin_id: str | None = None,
         timeout: float = 30.0,
+        mode: str = "native",
+        bridge_python: str | Path | None = None,
     ):
-        """Load the native effect and start its owned worker.
+        """Load the effect using the selected runtime.
 
         See the class docstring for path selection, timeout, and error semantics.
         Audio configuration is deferred until prepare() or the first process().
@@ -89,7 +100,23 @@ class Plugin:
             raise UnsupportedFormatError(
                 "AAX is reserved for probe_aax(); processing and GUI hosting are unavailable"
             )
-        self._worker = Worker(format, target, plugin_id, timeout=timeout)
+        self._mode = validate_mode(mode)
+        self._effective_mode, executable = resolve_mode(mode, format, target, bridge_python)
+        self._bridge_python = executable if executable is not None else bridge_python
+        if self.effective_mode == "native":
+            self._worker = NativeWorker(format, target, plugin_id, timeout=timeout)
+            self._native_finalizer = weakref.finalize(self, self._worker._begin_close)
+        elif self.effective_mode == "dedicated" and executable is None:
+            self._worker = Worker(format, target, plugin_id, timeout=timeout)
+        else:
+            self._worker = SharedWorker(
+                format,
+                target,
+                plugin_id,
+                timeout=timeout,
+                executable=executable,
+                dedicated=self.effective_mode == "dedicated",
+            )
         self.description = PluginDescription(**self._worker.initial)
         self.id = uuid.uuid4().hex
         self.bypassed = False
@@ -98,6 +125,18 @@ class Plugin:
         self._render_lock = threading.Lock()
         self._bus_config = (None, None)
         self._audio_layout = None
+
+    @property
+    def mode(self):
+        return self._mode
+
+    @property
+    def effective_mode(self):
+        return self._effective_mode
+
+    @property
+    def bridge_python(self):
+        return self._bridge_python
 
     @property
     def name(self):
@@ -731,6 +770,7 @@ class Plugin:
         """
         return {
             "instance_id": self.id,
+            "mode": self.mode,
             "plugin": self.description.to_dict(),
             "bypassed": self.bypassed,
             "state": base64.b64encode(self.save_state()).decode("ascii"),
@@ -778,7 +818,12 @@ class Plugin:
         preparation fails, the partially created clone is closed before raising.
         """
         state = self.save_state()
-        clone = Plugin(self.description, timeout=self._worker.timeout)
+        clone = Plugin(
+            self.description,
+            timeout=self._worker.timeout,
+            mode=self.mode,
+            bridge_python=self.bridge_python,
+        )
         try:
             clone.load_state(state)
             previous = self._setup or (48000, 1024, 2, False)
@@ -846,6 +891,9 @@ class Plugin:
         AudioHostError. Use a new Plugin to load another usable instance.
         """
         self._worker.close()
+        finalizer = getattr(self, "_native_finalizer", None)
+        if finalizer is not None:
+            finalizer.detach()
 
     def __enter__(self):
         """Return this handle for use in a with statement."""

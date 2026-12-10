@@ -5,9 +5,9 @@
 | Format | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | VST2 effects | Audio, state, parameters, native HWND editor | Audio, state, parameters, Cocoa editor | Audio, state, parameters, X11 editor |
-| VST3 effects | Audio, state, parameters, native HWND editor | Audio, state, parameters, NSView editor | Audio, state, parameters, X11 editor and VST3 run loop |
+| VST3 effects | Audio, state, parameters, native HWND editor | Audio, state, parameters, NSView editor | Audio, state, parameters, Wayland or X11 editor and VST3 run loop |
 | AUv2/AUv3 effects | Unavailable | Registered AudioToolbox components, state, parameters, native views | Unavailable |
-| VST2/VST3 instruments | Multichannel output, note input, native editor | Multichannel output, note input, Cocoa editor | Multichannel output, note input, X11 editor |
+| VST2/VST3 instruments | Multichannel output, note input, native editor | Multichannel output, note input, Cocoa editor | Multichannel output, note input, X11 editor or native Wayland (VST3) |
 | AU instruments | Unavailable | Registered instruments, note input, multichannel output, native views | Unavailable |
 | AAX | Module/export/version probe only | Module/export/version probe only | Unavailable |
 
@@ -102,10 +102,11 @@ inputs in individual bus processing receive silence. The Tk examples use stereo
 device streams. Plugins and
 Python must have matching architecture; there is no 32/64-bit or cross-CPU bridge.
 
-VST2 Carbon editors and pure native Wayland editor attachment are not implemented.
-Linux editors need X11 or XWayland. Audio Unit tempo/transport callbacks are not
+VST2 Carbon editors are unsupported. On Linux, VST3 editors with Wayland support
+can use the optional native component. X11-only editors need X11 or XWayland.
+Audio Unit tempo/transport callbacks are not
 forwarded by the current AU backend. AAX processing/editor hosting remains reserved.
 
-Each plugin runs in its own process, which limits a native crash to that worker.
-This is not a security sandbox. Audio transfer uses blocking IPC and Python
+A fatal plugin crash affects the application in native mode, one bridge group in separate mode, and one instance in dedicated mode.
+This is not a security sandbox. Bridge audio transfer uses blocking IPC and Python
 scheduling, so applications need buffering appropriate to their playback backend.

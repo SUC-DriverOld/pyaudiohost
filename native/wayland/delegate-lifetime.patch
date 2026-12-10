@@ -1,0 +1,846 @@
+diff --git a/iwaylandclientcontext.h b/iwaylandclientcontext.h
+index fd3cb44..879ba70 100644
+--- a/iwaylandclientcontext.h
++++ b/iwaylandclientcontext.h
+@@ -37,6 +37,8 @@
+ #define _iwaylandclientcontext_h
+ 
+ #include <wayland-client.h>
++#include <vector>
++#include <memory>
+ 
+ struct xdg_wm_base;
+ struct zwp_linux_dmabuf_v1;
+@@ -64,6 +66,9 @@ struct WaylandOutput
+ 	char manufacturer[128] = "";
+ 	char model[128] = "";
+ 	
++	// Bound resources keep the upstream proxy alive after removal of its global.
++	std::shared_ptr<wl_output> owner {};
++
+ 	bool operator == (const WaylandOutput& other) const
+ 	{
+ 		return handle == other.handle;
+@@ -101,6 +106,7 @@ struct IWaylandClientContext
+ 	virtual wl_compositor* getCompositor () const = 0;
+ 	virtual wl_subcompositor* getSubCompositor () const = 0;
+ 	virtual wl_shm* getSharedMemory () const = 0;
++	virtual const std::vector<uint32_t>& getShmFormats () const = 0;
+ 	virtual wl_seat* getSeat () const = 0;
+ 	virtual xdg_wm_base* getWindowManager () const = 0;
+ 	virtual zwp_linux_dmabuf_v1* getDmaBuffer () const = 0;
+diff --git a/iwaylandserver.h b/iwaylandserver.h
+index 243c797..eeb32a2 100644
+--- a/iwaylandserver.h
++++ b/iwaylandserver.h
+@@ -90,6 +90,7 @@ public:
+ 
+ 	/** Get the number of active client connections. */
+ 	virtual int countActiveClients () const = 0;
++	virtual bool isClientConnected (wl_display* display) = 0;
+ 
+ 	/** Create a proxy for a client connection, wrapping an existing server-side Wayland object.
+ 	 * @param display a client display which has been created with \a openClientConnection.
+diff --git a/source/registrydelegate.cpp b/source/registrydelegate.cpp
+index 7fb36e2..2edec93 100644
+--- a/source/registrydelegate.cpp
++++ b/source/registrydelegate.cpp
+@@ -170,7 +170,7 @@ void RegistryDelegate::updateOutputs ()
+ 	{
+ 		wl_proxy* proxy = reinterpret_cast<wl_proxy*> (context->getOutput (addedOutputIndex).handle);
+ 		uint32_t id = wl_proxy_get_id (proxy);
+-		registerGlobal (id, &wl_output_interface, OutputDelegate::kMaxVersion, reinterpret_cast<void*> (int64_t(addedOutputIndex)), bindOutput);
++		registerGlobal (id, &wl_output_interface, OutputDelegate::kMaxVersion, proxy, bindOutput);
+ 	}
+ 
+ 	outputs = newOutputs;
+@@ -225,7 +225,8 @@ void RegistryDelegate::unregisterGlobal (wl_global* handle)
+ 		if(global->second == handle)
+ 		{
+ 			wl_global_destroy (global->second);
+-			global = globals.erase (global);
++			globals.erase (global);
++			return;
+ 		}
+ 	}
+ }
+@@ -304,6 +305,9 @@ void RegistryDelegate::bindSharedMemory (wl_client* client, void* data, uint32_t
+ 	
+ 	WaylandResource* implementation = new SharedMemoryDelegate;
+ 	instance ().bind (implementation, client, selectedVersion, id);
++	if(auto* resource = implementation->getResourceHandle ())
++		for(auto format : WaylandServer::instance ().getContext ()->getShmFormats ())
++			wl_shm_send_format (resource, format);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -352,8 +356,7 @@ void RegistryDelegate::bindOutput (wl_client* client, void* data, uint32_t versi
+ 		return;
+ 	}
+ 	
+-	int64_t index = reinterpret_cast<int64_t> (data);
+-	OutputDelegate* implementation = new OutputDelegate (int (index));
++	OutputDelegate* implementation = new OutputDelegate (static_cast<wl_output*> (data));
+ 	instance ().bind (implementation, client, selectedVersion, id);
+ 	implementation->sendProperties ();
+ }
+@@ -407,7 +410,7 @@ void CompositorDelegate::onCreateSurface (wl_client* client, wl_resource* resour
+ 	
+ 	wl_surface* surface = wl_compositor_create_surface (This->compositor);
+ 	WaylandResource* implementation = new SurfaceDelegate (surface);
+-	connection->addResource (implementation, id);
++	connection->addResource (implementation, wl_resource_get_version (resource), id);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -560,7 +563,8 @@ void SeatDelegate::sendCapabilities () const
+ void SeatDelegate::sendName () const
+ {
+ 	IWaylandClientContext* context = WaylandServer::instance ().getContext ();
+-	wl_seat_send_name (getResourceHandle (), context->getSeatName ());
++	if(wl_resource_get_version (getResourceHandle ()) >= WL_SEAT_NAME_SINCE_VERSION)
++		wl_seat_send_name (getResourceHandle (), context->getSeatName ());
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -583,7 +587,7 @@ void SeatDelegate::getPointer (wl_client* client, wl_resource* resource, uint32_
+ 
+ 	SeatDelegate* This = cast<SeatDelegate> (resource);
+ 	WaylandResource* implementation = new PointerDelegate (This->seat);
+-	connection->addResource (implementation, id);
++	connection->addResource (implementation, wl_resource_get_version (resource), id);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -599,7 +603,7 @@ void SeatDelegate::getKeyboard (wl_client* client, wl_resource* resource, uint32
+ 
+ 	SeatDelegate* This = cast<SeatDelegate> (resource);
+ 	WaylandResource* implementation = new KeyboardDelegate (This->seat);
+-	connection->addResource (implementation, id);
++	connection->addResource (implementation, wl_resource_get_version (resource), id);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -615,24 +619,29 @@ void SeatDelegate::getTouch (wl_client* client, wl_resource* resource, uint32_t
+ 
+ 	SeatDelegate* This = cast<SeatDelegate> (resource);
+ 	WaylandResource* implementation = new TouchDelegate (This->seat);
+-	connection->addResource (implementation, id);
++	connection->addResource (implementation, wl_resource_get_version (resource), id);
+ }
+ 
+ //************************************************************************************************
+ // OutputDelegate
+ //************************************************************************************************
+ 
+-OutputDelegate::OutputDelegate (int index)
++OutputDelegate::OutputDelegate (wl_output* output)
+ : WaylandResource (&::wl_output_interface, static_cast<wl_output_interface*> (this)),
+-  index (index),
+-  outputHandle (nullptr)
++  outputHandle (output)
+ {
+ 	wl_output_interface::release = onRelease;
+ 
+ 	IWaylandClientContext* context = WaylandServer::instance ().getContext ();
+-	const WaylandOutput& output = context->getOutput (index);
+-	outputHandle = output.handle;
+-
++	for (int i = 0; i < context->countOutputs (); ++i)
++	{
++		const auto& candidate = context->getOutput (i);
++		if (candidate.handle == output)
++		{
++			outputOwner = candidate.owner;
++			break;
++		}
++	}
+ 	setProxy (reinterpret_cast<wl_proxy*> (outputHandle));
+ }
+ 
+@@ -641,13 +650,21 @@ OutputDelegate::OutputDelegate (int index)
+ void OutputDelegate::sendProperties () const
+ {
+ 	IWaylandClientContext* context = WaylandServer::instance ().getContext ();
++	int index = 0;
++	while(index < context->countOutputs () && context->getOutput (index).handle != outputHandle)
++		++index;
++	if(index == context->countOutputs ())
++		return;
+ 	const WaylandOutput& output = context->getOutput (index);
+ 
+ 	wl_output_send_geometry (getResourceHandle (), output.x, output.y, output.physicalWidth, output.physicalHeight, 
+ 		output.subPixelOrientation, output.manufacturer, output.model, output.transformType);
+ 	wl_output_send_mode (getResourceHandle (), WL_OUTPUT_MODE_CURRENT, output.width, output.height, output.refreshRate);
+-	wl_output_send_scale (getResourceHandle (), output.scaleFactor);
+-	wl_output_send_done (getResourceHandle ());
++	if(wl_resource_get_version (getResourceHandle ()) >= WL_OUTPUT_SCALE_SINCE_VERSION)
++	{
++		wl_output_send_scale (getResourceHandle (), output.scaleFactor);
++		wl_output_send_done (getResourceHandle ());
++	}
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -708,7 +725,7 @@ void XdgWindowManagerDelegate::createPositioner (wl_client* client, wl_resource*
+ 
+ 	xdg_positioner* positioner = xdg_wm_base_create_positioner (This->windowManager);
+ 	WaylandResource* implementation = new XdgPositionerDelegate (positioner);
+-	connection->addResource (implementation, id);
++	connection->addResource (implementation, wl_resource_get_version (resource), id);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -736,7 +753,7 @@ void XdgWindowManagerDelegate::getXdgSurface (wl_client* client, wl_resource* re
+ 	XdgWindowManagerDelegate* This = cast<XdgWindowManagerDelegate> (resource);
+ 	xdg_surface* xdgSurface = xdg_wm_base_get_xdg_surface (This->windowManager, waylandSurface);
+ 	WaylandResource* implementation = new XdgSurfaceDelegate (This, xdgSurface);
+-	connection->addResource (implementation, id);
++	connection->addResource (implementation, wl_resource_get_version (resource), id);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+diff --git a/source/registrydelegate.h b/source/registrydelegate.h
+index 196009c..fdae3ed 100644
+--- a/source/registrydelegate.h
++++ b/source/registrydelegate.h
+@@ -36,6 +36,7 @@
+ #ifndef _registrydelegate_h
+ #define _registrydelegate_h
+ 
++#include <memory>
+ #include "wayland-server-delegate/waylandresource.h"
+ #include "wayland-server-delegate/iwaylandclientcontext.h"
+ 
+@@ -115,7 +116,7 @@ class CompositorDelegate: public WaylandResource,
+ public:
+ 	CompositorDelegate ();
+ 
+-	static const int kMinVersion = WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION;
++	static const int kMinVersion = 1;
+ 	static const int kMaxVersion = WAYLAND_COMPOSITOR_VERSION;
+ 
+ 	// interface
+@@ -177,7 +178,7 @@ class SeatDelegate: public WaylandResource,
+ public:
+ 	SeatDelegate ();
+ 
+-	static const int kMinVersion = WL_POINTER_AXIS_DISCRETE_SINCE_VERSION;
++	static const int kMinVersion = 1;
+ 	static const int kMaxVersion = WAYLAND_SEAT_VERSION;
+ 
+ 	void sendCapabilities () const;
+@@ -201,9 +202,9 @@ class OutputDelegate: public WaylandResource,
+ 					  public wl_output_interface
+ {
+ public:
+-	OutputDelegate (int index = 0);
++	explicit OutputDelegate (wl_output* output);
+ 
+-	static const int kMinVersion = 3;
++	static const int kMinVersion = 1;
+ 	static const int kMaxVersion = 3;
+ 
+ 	void sendProperties () const;
+@@ -213,7 +214,7 @@ public:
+ 
+ private:
+ 	wl_output* outputHandle;
+-	int index;
++	std::shared_ptr<wl_output> outputOwner;
+ };
+ 
+ //************************************************************************************************
+@@ -226,7 +227,7 @@ class XdgWindowManagerDelegate: public WaylandResource,
+ public:
+ 	XdgWindowManagerDelegate ();
+ 
+-	static const int kMinVersion = 4;
++	static const int kMinVersion = 1;
+ 	static const int kMaxVersion = 7;
+ 
+ 	void sendPing ();
+diff --git a/source/seatdelegates.cpp b/source/seatdelegates.cpp
+index 58522ed..ba0fecc 100644
+--- a/source/seatdelegates.cpp
++++ b/source/seatdelegates.cpp
+@@ -82,7 +82,12 @@ PointerDelegate::PointerDelegate (wl_seat* seat)
+ PointerDelegate::~PointerDelegate ()
+ {
+ 	if(pointer)
+-		wl_pointer_release (pointer);
++	{
++		if(wl_pointer_get_version (pointer) >= WL_POINTER_RELEASE_SINCE_VERSION)
++			wl_pointer_release (pointer);
++		else
++			wl_pointer_destroy (pointer);
++	}
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -98,7 +103,7 @@ void PointerDelegate::setCursor (wl_client* client, wl_resource *resource, uint3
+ {
+ 	PointerDelegate* This = cast<PointerDelegate> (resource);
+ 	wl_surface* waylandSurface = castProxy<wl_surface> (surface);
+-	if(This->pointer && waylandSurface)
++	if(This->pointer && This->focus && serial == This->enterSerial)
+ 		wl_pointer_set_cursor (This->pointer, serial, waylandSurface, x, y);
+ }
+ 
+@@ -109,8 +114,13 @@ void PointerDelegate::onPointerEnter (void* data, wl_pointer* pointer, uint32_t
+ 	PointerDelegate* This = static_cast<PointerDelegate*> (data);
+ 	WaylandServer& server = WaylandServer::instance ();
+ 	WaylandResource* resource = server.findClientResource (This->clientHandle, reinterpret_cast<wl_proxy*> (surface));
++	This->focus = resource ? surface : nullptr;
+ 	if(resource)
++	{
++		This->enterSerial = serial;
++		This->framePending = true;
+ 		wl_pointer_send_enter (This->getResourceHandle (), serial, resource->getResourceHandle (), x, y);
++	}
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -120,6 +130,10 @@ void PointerDelegate::onPointerLeave (void* data, wl_pointer* pointer, uint32_t
+ 	PointerDelegate* This = static_cast<PointerDelegate*> (data);
+ 	WaylandServer& server = WaylandServer::instance ();
+ 	WaylandResource* resource = server.findClientResource (This->clientHandle, reinterpret_cast<wl_proxy*> (surface));
++	if(surface && This->focus != surface)
++		return;
++	This->focus = nullptr;
++	if(resource) This->framePending = true;
+ 	if(resource)
+ 		wl_pointer_send_leave (This->getResourceHandle (), serial, resource->getResourceHandle ());
+ }
+@@ -129,6 +143,8 @@ void PointerDelegate::onPointerLeave (void* data, wl_pointer* pointer, uint32_t
+ void PointerDelegate::onPointerMotion (void* data, wl_pointer* pointer, uint32_t time, wl_fixed_t x, wl_fixed_t y)
+ {
+ 	PointerDelegate* This = static_cast<PointerDelegate*> (data);
++	if(!This->focus) return;
++	This->framePending = true;
+ 	wl_pointer_send_motion (This->getResourceHandle (), time, x, y);
+ }
+ 
+@@ -137,6 +153,8 @@ void PointerDelegate::onPointerMotion (void* data, wl_pointer* pointer, uint32_t
+ void PointerDelegate::onPointerButton (void* data, wl_pointer* pointer, uint32_t serial, uint32_t time, uint32_t button, uint32_t state)
+ {
+ 	PointerDelegate* This = static_cast<PointerDelegate*> (data);
++	if(!This->focus) return;
++	This->framePending = true;
+ 	wl_pointer_send_button (This->getResourceHandle (), serial, time, button, state);
+ }
+ 
+@@ -145,6 +163,8 @@ void PointerDelegate::onPointerButton (void* data, wl_pointer* pointer, uint32_t
+ void PointerDelegate::onPointerAxis (void* data, wl_pointer* pointer, uint32_t time, uint32_t axis, wl_fixed_t value)
+ {
+ 	PointerDelegate* This = static_cast<PointerDelegate*> (data);
++	if(!This->focus) return;
++	This->framePending = true;
+ 	wl_pointer_send_axis (This->getResourceHandle (), time, axis, value);
+ }
+ 
+@@ -153,6 +173,12 @@ void PointerDelegate::onPointerAxis (void* data, wl_pointer* pointer, uint32_t t
+ void PointerDelegate::onPointerAxisSource (void* data, wl_pointer* pointer, uint32_t axisSource)
+ {
+ 	PointerDelegate* This = static_cast<PointerDelegate*> (data);
++	if(!This->focus) return;
++	This->framePending = true;
++	const int version = wl_resource_get_version (This->getResourceHandle ());
++	if(version < WL_POINTER_AXIS_SOURCE_SINCE_VERSION) return;
++	if(axisSource == WL_POINTER_AXIS_SOURCE_WHEEL_TILT && version < WL_POINTER_AXIS_SOURCE_WHEEL_TILT_SINCE_VERSION)
++		axisSource = WL_POINTER_AXIS_SOURCE_WHEEL;
+ 	wl_pointer_send_axis_source (This->getResourceHandle (), axisSource);
+ }
+ 
+@@ -161,7 +187,10 @@ void PointerDelegate::onPointerAxisSource (void* data, wl_pointer* pointer, uint
+ void PointerDelegate::onPointerAxisStop (void* data, wl_pointer* pointer, uint32_t time, uint32_t axis)
+ {
+ 	PointerDelegate* This = static_cast<PointerDelegate*> (data);
+-	wl_pointer_send_axis_stop (This->getResourceHandle (), time, axis);
++	if(!This->focus) return;
++	This->framePending = true;
++	if(wl_resource_get_version (This->getResourceHandle ()) >= WL_POINTER_AXIS_STOP_SINCE_VERSION)
++		wl_pointer_send_axis_stop (This->getResourceHandle (), time, axis);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -169,7 +198,10 @@ void PointerDelegate::onPointerAxisStop (void* data, wl_pointer* pointer, uint32
+ void PointerDelegate::onPointerAxisDiscrete (void* data, wl_pointer* pointer, uint32_t axis, int32_t discrete)
+ {
+ 	PointerDelegate* This = static_cast<PointerDelegate*> (data);
+-	wl_pointer_send_axis_discrete (This->getResourceHandle (), axis, discrete);
++	if(!This->focus) return;
++	This->framePending = true;
++	if(wl_resource_get_version (This->getResourceHandle ()) >= WL_POINTER_AXIS_DISCRETE_SINCE_VERSION)
++		wl_pointer_send_axis_discrete (This->getResourceHandle (), axis, discrete);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -177,13 +209,21 @@ void PointerDelegate::onPointerAxisDiscrete (void* data, wl_pointer* pointer, ui
+ void PointerDelegate::onPointerAxis120 (void* data, wl_pointer* pointer, uint32_t axis, int32_t discrete)
+ {
+ 	PointerDelegate* This = static_cast<PointerDelegate*> (data);
++	if(!This->focus) return;
++	This->framePending = true;
+ 	#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+ 	if(wl_resource_get_version (This->getResourceHandle ()) >= WL_POINTER_AXIS_VALUE120_SINCE_VERSION)
+ 		wl_pointer_send_axis_value120 (This->getResourceHandle (), axis, discrete);
+ 	else
+ 	#endif
+ 	{
+-		wl_pointer_send_axis_discrete (This->getResourceHandle (), axis, discrete / 120);
++		if(wl_resource_get_version (This->getResourceHandle ()) < WL_POINTER_AXIS_DISCRETE_SINCE_VERSION || axis > 1)
++			return;
++		auto& remainder = This->axisRemainder[axis];
++		const int64_t total = static_cast<int64_t> (remainder) + discrete;
++		remainder = total % 120;
++		if(total / 120)
++			wl_pointer_send_axis_discrete (This->getResourceHandle (), axis, total / 120);
+ 	}
+ }
+ 
+@@ -193,6 +233,8 @@ void PointerDelegate::onPointerAxisRelativeDirection (void* data, wl_pointer* po
+ {
+ 	#ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
+ 	PointerDelegate* This = static_cast<PointerDelegate*> (data);
++	if(!This->focus) return;
++	This->framePending = true;
+ 	if(wl_resource_get_version (This->getResourceHandle ()) >= WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION)
+ 		wl_pointer_send_axis_relative_direction (This->getResourceHandle (), axis, direction);
+ 	#endif
+@@ -203,7 +245,10 @@ void PointerDelegate::onPointerAxisRelativeDirection (void* data, wl_pointer* po
+ void PointerDelegate::onPointerFrame (void* data, wl_pointer* pointer)
+ {
+ 	PointerDelegate* This = static_cast<PointerDelegate*> (data);
+-	wl_pointer_send_frame (This->getResourceHandle ());
++	if(!This->framePending) return;
++	This->framePending = false;
++	if(wl_resource_get_version (This->getResourceHandle ()) >= WL_POINTER_FRAME_SINCE_VERSION)
++		wl_pointer_send_frame (This->getResourceHandle ());
+ }
+ 
+ //************************************************************************************************
+@@ -235,7 +280,12 @@ KeyboardDelegate::KeyboardDelegate (wl_seat* seat)
+ KeyboardDelegate::~KeyboardDelegate ()
+ {
+ 	if(keyboard)
+-		wl_keyboard_release (keyboard);
++	{
++		if(wl_keyboard_get_version (keyboard) >= WL_KEYBOARD_RELEASE_SINCE_VERSION)
++			wl_keyboard_release (keyboard);
++		else
++			wl_keyboard_destroy (keyboard);
++	}
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -261,6 +311,7 @@ void KeyboardDelegate::onKeyboardFocusEnter (void* data, wl_keyboard* keyboard,
+ 	KeyboardDelegate* This = static_cast<KeyboardDelegate*> (data);
+ 	WaylandServer& server = WaylandServer::instance ();
+ 	WaylandResource* resource = server.findClientResource (This->clientHandle, reinterpret_cast<wl_proxy*> (surface));
++	This->focus = resource ? surface : nullptr;
+ 	if(resource)
+ 		wl_keyboard_send_enter (This->getResourceHandle (), serial, resource->getResourceHandle (), keys);
+ }
+@@ -272,6 +323,9 @@ void KeyboardDelegate::onKeyboardFocusLeave (void* data, wl_keyboard* keyboard,
+ 	KeyboardDelegate* This = static_cast<KeyboardDelegate*> (data);
+ 	WaylandServer& server = WaylandServer::instance ();
+ 	WaylandResource* resource = server.findClientResource (This->clientHandle, reinterpret_cast<wl_proxy*> (surface));
++	if(surface && This->focus != surface)
++		return;
++	This->focus = nullptr;
+ 	if(resource)
+ 		wl_keyboard_send_leave (This->getResourceHandle (), serial, resource->getResourceHandle ());	
+ }
+@@ -281,6 +335,7 @@ void KeyboardDelegate::onKeyboardFocusLeave (void* data, wl_keyboard* keyboard,
+ void KeyboardDelegate::onKey (void* data, wl_keyboard* keyboard, uint32_t serial, uint32_t time, uint32_t key, uint32_t state)
+ {
+ 	KeyboardDelegate* This = static_cast<KeyboardDelegate*> (data);
++	if(!This->focus) return;
+ 	#ifdef WL_KEYBOARD_KEY_STATE_REPEATED_SINCE_VERSION
+ 	if(wl_resource_get_version (This->getResourceHandle ()) < WL_KEYBOARD_KEY_STATE_REPEATED_SINCE_VERSION)
+ 	{
+@@ -296,6 +351,7 @@ void KeyboardDelegate::onKey (void* data, wl_keyboard* keyboard, uint32_t serial
+ void KeyboardDelegate::onModifiers (void* data, wl_keyboard* keyboard, uint32_t serial, uint32_t depressedModifiers, uint32_t latchedModifiers, uint32_t lockedModifiers, uint32_t group)
+ {
+ 	KeyboardDelegate* This = static_cast<KeyboardDelegate*> (data);
++	if(!This->focus) return;
+ 	wl_keyboard_send_modifiers (This->getResourceHandle (), serial, depressedModifiers, latchedModifiers, lockedModifiers, group);
+ }
+ 
+@@ -304,7 +360,8 @@ void KeyboardDelegate::onModifiers (void* data, wl_keyboard* keyboard, uint32_t
+ void KeyboardDelegate::onRepeatInfo (void* data, wl_keyboard* keyboard, int32_t rate, int32_t delay)
+ {
+ 	KeyboardDelegate* This = static_cast<KeyboardDelegate*> (data);
+-	wl_keyboard_send_repeat_info (This->getResourceHandle (), rate, delay);
++	if(wl_resource_get_version (This->getResourceHandle ()) >= WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION)
++		wl_keyboard_send_repeat_info (This->getResourceHandle (), rate, delay);
+ }
+ 
+ //************************************************************************************************
+@@ -337,7 +394,12 @@ TouchDelegate::TouchDelegate (wl_seat* seat)
+ TouchDelegate::~TouchDelegate ()
+ {
+ 	if(touch)
+-		wl_touch_release (touch);
++	{
++		if(wl_touch_get_version (touch) >= WL_TOUCH_RELEASE_SINCE_VERSION)
++			wl_touch_release (touch);
++		else
++			wl_touch_destroy (touch);
++	}
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -354,8 +416,10 @@ void TouchDelegate::onTouchDown (void* data, wl_touch* touch, uint32_t serial, u
+ 	TouchDelegate* This = static_cast<TouchDelegate*> (data);
+ 	WaylandServer& server = WaylandServer::instance ();
+ 	WaylandResource* resource = server.findClientResource (This->clientHandle, reinterpret_cast<wl_proxy*> (surface));
+-	if(resource)
+-		wl_touch_send_down (This->getResourceHandle (), serial, time, resource->getResourceHandle (), id, x, y);
++	if(!resource) return;
++	This->contacts.insert (id);
++	This->framePending = true;
++	wl_touch_send_down (This->getResourceHandle (), serial, time, resource->getResourceHandle (), id, x, y);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -363,6 +427,8 @@ void TouchDelegate::onTouchDown (void* data, wl_touch* touch, uint32_t serial, u
+ void TouchDelegate::onTouchUp (void* data, wl_touch* touch, uint32_t serial, uint32_t time, int32_t id)
+ {
+ 	TouchDelegate* This = static_cast<TouchDelegate*> (data);
++	if(!This->contacts.erase (id)) return;
++	This->framePending = true;
+ 	wl_touch_send_up (This->getResourceHandle (), serial, time, id);
+ }
+ 
+@@ -371,6 +437,8 @@ void TouchDelegate::onTouchUp (void* data, wl_touch* touch, uint32_t serial, uin
+ void TouchDelegate::onTouchMotion (void* data, wl_touch* touch, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y)
+ {
+ 	TouchDelegate* This = static_cast<TouchDelegate*> (data);
++	if(!This->contacts.count (id)) return;
++	This->framePending = true;
+ 	wl_touch_send_motion (This->getResourceHandle (), time, id, x, y);
+ }
+ 
+@@ -379,6 +447,9 @@ void TouchDelegate::onTouchMotion (void* data, wl_touch* touch, uint32_t time, i
+ void TouchDelegate::onTouchCancel (void* data, wl_touch* touch)
+ {
+ 	TouchDelegate* This = static_cast<TouchDelegate*> (data);
++	if(This->contacts.empty()) return;
++	This->contacts.clear ();
++	This->framePending = false;
+ 	wl_touch_send_cancel (This->getResourceHandle ());
+ }
+ 
+@@ -387,7 +458,10 @@ void TouchDelegate::onTouchCancel (void* data, wl_touch* touch)
+ void TouchDelegate::onTouchShape (void* data, wl_touch* touch, int32_t id, wl_fixed_t major, wl_fixed_t minor)
+ {
+ 	TouchDelegate* This = static_cast<TouchDelegate*> (data);
+-	wl_touch_send_shape (This->getResourceHandle (), id, major, minor);
++	if(!This->contacts.count (id)) return;
++	This->framePending = true;
++	if(wl_resource_get_version (This->getResourceHandle ()) >= WL_TOUCH_SHAPE_SINCE_VERSION)
++		wl_touch_send_shape (This->getResourceHandle (), id, major, minor);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -395,7 +469,10 @@ void TouchDelegate::onTouchShape (void* data, wl_touch* touch, int32_t id, wl_fi
+ void TouchDelegate::onTouchOrientation (void* data, wl_touch* touch, int32_t id, wl_fixed_t orientation)
+ {
+ 	TouchDelegate* This = static_cast<TouchDelegate*> (data);
+-	wl_touch_send_orientation (This->getResourceHandle (), id, orientation);
++	if(!This->contacts.count (id)) return;
++	This->framePending = true;
++	if(wl_resource_get_version (This->getResourceHandle ()) >= WL_TOUCH_ORIENTATION_SINCE_VERSION)
++		wl_touch_send_orientation (This->getResourceHandle (), id, orientation);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -403,5 +480,7 @@ void TouchDelegate::onTouchOrientation (void* data, wl_touch* touch, int32_t id,
+ void TouchDelegate::onTouchFrame (void* data, wl_touch* touch)
+ {
+ 	TouchDelegate* This = static_cast<TouchDelegate*> (data);
++	if(!This->framePending) return;
++	This->framePending = false;
+ 	wl_touch_send_frame (This->getResourceHandle ());
+ }
+diff --git a/source/seatdelegates.h b/source/seatdelegates.h
+index dadae73..cc8bf18 100644
+--- a/source/seatdelegates.h
++++ b/source/seatdelegates.h
+@@ -39,6 +39,7 @@
+ #include "wayland-server-delegate/waylandresource.h"
+ 
+ #include <wayland-client.h>
++#include <set>
+ 
+ namespace WaylandServerDelegate {
+ 
+@@ -73,6 +74,10 @@ public:
+ 
+ private:
+ 	wl_pointer* pointer;
++	wl_surface* focus = nullptr;
++	uint32_t enterSerial = 0;
++	bool framePending = false;
++	int32_t axisRemainder[2]{};
+ };
+ 
+ //************************************************************************************************
+@@ -100,6 +105,7 @@ public:
+ 	
+ private:
+ 	wl_keyboard* keyboard;
++	wl_surface* focus = nullptr;
+ };
+ 
+ //************************************************************************************************
+@@ -128,6 +134,8 @@ public:
+ 
+ private:
+ 	wl_touch* touch;
++	std::set<int32_t> contacts;
++	bool framePending = false;
+ };
+ 
+ } // namespace WaylandServerDelegate
+diff --git a/source/surfacedelegate.cpp b/source/surfacedelegate.cpp
+index 2b79463..08476f7 100644
+--- a/source/surfacedelegate.cpp
++++ b/source/surfacedelegate.cpp
+@@ -101,7 +101,7 @@ void SurfaceDelegate::onAttach (wl_client* client, wl_resource* resource, wl_res
+ {
+ 	SurfaceDelegate* This = cast<SurfaceDelegate> (resource);
+ 	wl_buffer* bufferHandle = castProxy<wl_buffer> (buffer);
+-	if(This->surface && bufferHandle)
++	if(This->surface && (!buffer || bufferHandle))
+ 	{
+ 		#if WL_SURFACE_OFFSET_SINCE_VERSION
+ 		if(wl_surface_get_version (This->surface) >= WL_SURFACE_OFFSET_SINCE_VERSION)
+diff --git a/source/waylandserver.cpp b/source/waylandserver.cpp
+index 12b61c4..c35bf77 100644
+--- a/source/waylandserver.cpp
++++ b/source/waylandserver.cpp
+@@ -65,7 +65,9 @@ WaylandServer::WaylandServer ()
+   display (nullptr),
+   queue (nullptr),
+   serverEventLoop (nullptr)
+-{}
++{
++	RegistryDelegate::instance (); // Must outlive hosts with active clients at process exit.
++}
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+ 
+@@ -202,11 +204,10 @@ wl_display* WaylandServer::openClientConnection ()
+ 		return nullptr;
+ 
+ 	ClientConnection connection;
+-	if(::socketpair (AF_UNIX, SOCK_STREAM, 0, connection.fds) == -1)
++	connection.lifetime = std::make_shared<ClientConnection::Lifetime> ();
++	if(::socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, connection.fds) == -1)
+ 		return nullptr;
+ 
+-	::fcntl (connection.fds[0], F_SETFD, FD_CLOEXEC);
+-
+ 	connection.clientHandle = wl_client_create (display, connection.fds[0]);
+ 	if(connection.clientHandle == nullptr)
+ 	{
+@@ -215,11 +216,14 @@ wl_display* WaylandServer::openClientConnection ()
+ 		return nullptr;
+ 	}
+ 
+-	connection.clientDisplay = wl_display_connect_to_fd (connection.fds[1]);
++	connection.lifetime->listener.notify = [] (wl_listener* listener, void*) {
++        reinterpret_cast<ClientConnection::Lifetime*> (listener)->alive = false;
++    };
++    wl_client_add_destroy_listener (connection.clientHandle, &connection.lifetime->listener);
++    connection.clientDisplay = wl_display_connect_to_fd (connection.fds[1]);
+ 	if(connection.clientDisplay == nullptr)
+ 	{
+-		::close (connection.fds[0]);
+-		::close (connection.fds[1]);
++		wl_client_destroy (connection.clientHandle);
+ 		return nullptr;
+ 	}
+ 
+@@ -242,9 +246,8 @@ bool WaylandServer::closeClientConnection (wl_display* display)
+ 	{
+ 		if(connection->clientDisplay == display)
+ 		{
+-			wl_client_destroy (connection->clientHandle);
+-			::close (connection->fds[0]);
+-			::close (connection->fds[1]);
++			if(connection->lifetime->alive) wl_client_destroy (connection->clientHandle);
++			wl_display_disconnect (connection->clientDisplay);
+ 			connections.erase (connection);
+ 			return true;
+ 		}
+@@ -271,7 +274,7 @@ wl_proxy* WaylandServer::createProxy (wl_display* display, wl_proxy* object, Way
+ 	}
+ 
+ 	ClientConnection* connection = findClientConnection (display);
+-	if(connection == nullptr)
++	if(connection == nullptr || !connection->lifetime->alive)
+ 	{
+ 		std::cerr << "Failed to create a proxy object: invalid display." << std::endl;
+ 		delete implementation;
+@@ -279,15 +282,23 @@ wl_proxy* WaylandServer::createProxy (wl_display* display, wl_proxy* object, Way
+ 	}
+ 
+ 	wl_proxy* result = wl_proxy_create (reinterpret_cast<wl_proxy*> (display), implementation->getWaylandInterface ());
++	if(!result) { delete implementation; return nullptr; }
+ 	uint32_t id = wl_proxy_get_id (result);
+ 
+ 	wl_display_flush (display);
+ 	wl_event_loop_dispatch (serverEventLoop, 0);
+ 	
+-	connection->addResource (implementation, wl_proxy_get_version (object), id);
++    if(!connection->lifetime->alive)
++    {
++        wl_proxy_destroy (result);
++        delete implementation;
++        return nullptr;
++    }
++    connection->addResource (implementation, wl_proxy_get_version (object), id);
+ 
+ 	implementation->setProxy (object);
+ 	implementation->wrapProxy ();
++	parentDisplays[result] = display;
+ 
+ 	return result;
+ }
+@@ -296,6 +307,15 @@ wl_proxy* WaylandServer::createProxy (wl_display* display, wl_proxy* object, Way
+ 
+ void WaylandServer::destroyProxy (wl_proxy* proxy)
+ {
++	auto it = parentDisplays.find (proxy);
++	if(it != parentDisplays.end ())
++	{
++		auto* client = findClientConnection (it->second);
++		if(client && client->lifetime->alive)
++			if(auto* resource = wl_client_get_object (client->clientHandle, wl_proxy_get_id (proxy)))
++				wl_resource_destroy (resource);
++		parentDisplays.erase (it);
++	}
+ 	wl_proxy_destroy (proxy);
+ }
+ 
+diff --git a/source/waylandserver.h b/source/waylandserver.h
+index b7f8027..8227087 100644
+--- a/source/waylandserver.h
++++ b/source/waylandserver.h
+@@ -39,6 +39,9 @@
+ #include "wayland-server-delegate/iwaylandserver.h"
+ #include "wayland-server-delegate/waylandresource.h"
+ 
++#include <map>
++#include <memory>
++#include <wayland-server-core.h>
+ #include <vector>
+ 
+ namespace WaylandServerDelegate {
+@@ -58,6 +61,8 @@ public:
+ 
+ 	struct ClientConnection
+ 	{
++		struct Lifetime { wl_listener listener {}; bool alive = true; };
++		std::shared_ptr<Lifetime> lifetime;
+ 		int fds[2];
+ 		wl_client* clientHandle;
+ 		wl_display* clientDisplay;
+@@ -99,6 +104,11 @@ public:
+ 	wl_display* openClientConnection () override;
+ 	bool closeClientConnection (wl_display* display) override;
+ 	int countActiveClients () const override;
++	bool isClientConnected (wl_display* display) override
++	{
++		auto* client = findClientConnection (display);
++		return client && client->lifetime->alive;
++	}
+ 	wl_proxy* createProxy (wl_display* display, wl_proxy* object, WaylandResource* implementation) override;
+ 	void destroyProxy (wl_proxy* proxy) override;
+ 
+@@ -109,6 +119,7 @@ private:
+ 	wl_event_queue* queue;
+ 	wl_event_loop* serverEventLoop;
+ 	std::vector<ClientConnection> connections;
++	std::map<wl_proxy*, wl_display*> parentDisplays;
+ 	bool initialized;
+ 
+ 	WaylandServer ();
+diff --git a/source/xdgsurfacedelegate.cpp b/source/xdgsurfacedelegate.cpp
+index 088d46c..8825e43 100644
+--- a/source/xdgsurfacedelegate.cpp
++++ b/source/xdgsurfacedelegate.cpp
+@@ -34,6 +34,7 @@
+ //************************************************************************************************
+ 
+ #include "xdgsurfacedelegate.h"
++#include <vector>
+ #include "surfacedelegate.h"
+ #include "registrydelegate.h"
+ #include "waylandserver.h"
+@@ -96,7 +97,7 @@ void XdgSurfaceDelegate::getToplevel (wl_client* client, wl_resource* resource,
+ 	XdgSurfaceDelegate* This = cast<XdgSurfaceDelegate> (resource);
+ 
+ 	WaylandResource* implementation = new XdgToplevelDelegate (This->surface);
+-	connection->addResource (implementation, id);
++	connection->addResource (implementation, wl_resource_get_version (resource), id);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -115,7 +116,7 @@ void XdgSurfaceDelegate::getPopup (wl_client* client, wl_resource* resource, uin
+ 	xdg_positioner* xdgPositioner = castProxy<xdg_positioner> (positioner);
+ 
+ 	WaylandResource* implementation = new XdgPopupDelegate (This->surface, parentSurface, xdgPositioner);
+-	connection->addResource (implementation, id);
++	connection->addResource (implementation, wl_resource_get_version (resource), id);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -224,7 +225,8 @@ void XdgPopupDelegate::onPopupDone (void* data, xdg_popup* xdg_popup)
+ void XdgPopupDelegate::onRepositioned (void* data, xdg_popup* xdg_popup, uint32_t token)
+ {
+ 	XdgPopupDelegate* This = static_cast<XdgPopupDelegate*> (data);
+-	xdg_popup_send_repositioned (This->resourceHandle, token);
++	if(wl_resource_get_version (This->resourceHandle) >= XDG_POPUP_REPOSITIONED_SINCE_VERSION)
++		xdg_popup_send_repositioned (This->resourceHandle, token);
+ }
+ 
+ //************************************************************************************************
+@@ -396,7 +398,22 @@ void XdgToplevelDelegate::setMinimized (wl_client* client, wl_resource *resource
+ void XdgToplevelDelegate::onConfigure (void* data, xdg_toplevel* xdg_toplevel, int32_t width, int32_t height, wl_array* states)
+ {
+ 	XdgToplevelDelegate* This = static_cast<XdgToplevelDelegate*> (data);
+-	xdg_toplevel_send_configure (This->resourceHandle, width, height, states);
++	const int version = wl_resource_get_version (This->resourceHandle);
++	std::vector<uint32_t> supported;
++	const auto* values = static_cast<const uint32_t*> (states->data);
++	for(size_t i = 0; i < states->size / sizeof (uint32_t); ++i)
++	{
++		const uint32_t state = values[i];
++		if(state <= XDG_TOPLEVEL_STATE_ACTIVATED ||
++		   (version >= XDG_TOPLEVEL_STATE_TILED_LEFT_SINCE_VERSION && state >= XDG_TOPLEVEL_STATE_TILED_LEFT && state <= XDG_TOPLEVEL_STATE_TILED_BOTTOM)
++#ifdef XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION
++		   || (version >= XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION && state == XDG_TOPLEVEL_STATE_SUSPENDED)
++#endif
++		)
++			supported.push_back (state);
++	}
++	wl_array filtered{supported.size () * sizeof (uint32_t), 0, supported.data ()};
++	xdg_toplevel_send_configure (This->resourceHandle, width, height, &filtered);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -412,7 +429,8 @@ void XdgToplevelDelegate::onClose (void* data, xdg_toplevel* xdg_toplevel)
+ void XdgToplevelDelegate::onConfigureBounds (void* data, xdg_toplevel* xdg_toplevel, int32_t width, int32_t height)
+ {
+ 	XdgToplevelDelegate* This = static_cast<XdgToplevelDelegate*> (data);
+-	xdg_toplevel_send_configure_bounds (This->resourceHandle, width, height);
++	if(wl_resource_get_version (This->resourceHandle) >= XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION)
++		xdg_toplevel_send_configure_bounds (This->resourceHandle, width, height);
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////

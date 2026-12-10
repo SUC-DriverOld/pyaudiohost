@@ -6,12 +6,14 @@ import base64
 import json
 import math
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
 
 from ._channels import audio_array, channel_count
+from ._modes import interpreter_path, validate_mode
 from ._render import render_blocks
 from .discovery import PluginDescription
 from .errors import AudioHostError
@@ -20,6 +22,12 @@ from .plugin import Plugin
 
 def _audio_array(audio):
     return audio_array(audio)
+
+
+def _close_all(plugins):
+    with ExitStack() as cleanup:
+        for plugin in plugins:
+            cleanup.callback(plugin.close)
 
 
 class PluginChain:
@@ -67,12 +75,16 @@ class PluginChain:
         sample_rate: int = 48000,
         block_size: int = 1024,
         channels: int = 2,
+        mode: str = "native",
+        bridge_python: str | Path | None = None,
     ):
         """Prepare the chain and add the supplied effects in order.
 
         See the class docstring for configuration and ownership. If adding an
         effect fails, any instances already owned by this chain are closed.
         """
+        self._mode = validate_mode(mode)
+        self._bridge_python = bridge_python
         self._plugins = ()
         self._owned = set()
         self._lock = threading.RLock()
@@ -86,6 +98,14 @@ class PluginChain:
         except BaseException:
             self.close()
             raise
+
+    @property
+    def mode(self):
+        return self._mode
+
+    @property
+    def bridge_python(self):
+        return self._bridge_python
 
     def _ensure_open(self):
         if self._closed:
@@ -143,7 +163,14 @@ class PluginChain:
         """
         return self._plugins
 
-    def add_plugin(self, path: str | Path | PluginDescription | Plugin, *, plugin_id=None):
+    def add_plugin(
+        self,
+        path: str | Path | PluginDescription | Plugin,
+        *,
+        plugin_id=None,
+        mode=None,
+        bridge_python=None,
+    ):
         """Prepare and append an effect, returning its handle.
 
         Parameters
@@ -169,12 +196,30 @@ class PluginChain:
         """
         self._ensure_open()
         borrowed = isinstance(path, Plugin)
-        plugin = path if borrowed else Plugin(path, plugin_id=plugin_id)
+        if borrowed:
+            if mode is not None and validate_mode(mode) != path.mode:
+                raise ValueError("The loaded plugin already has a different hosting mode")
+            if bridge_python is not None and (
+                path.bridge_python is None
+                or interpreter_path(bridge_python) != interpreter_path(path.bridge_python)
+            ):
+                raise ValueError("The loaded plugin already has a different bridge interpreter")
+            plugin = path
+        else:
+            plugin = Plugin(
+                path,
+                plugin_id=plugin_id,
+                mode=self.mode if mode is None else mode,
+                bridge_python=self.bridge_python if bridge_python is None else bridge_python,
+            )
         try:
             with self._lock:
+                self._ensure_open()
                 if plugin in self._plugins:
                     raise AudioHostError("This instance is already in the chain")
                 plugin.prepare(self.sample_rate, self.block_size, self.channels)
+                # A prepare callback can re-enter close() on this thread.
+                self._ensure_open()
                 self._plugins += (plugin,)
                 if not borrowed:
                     self._owned.add(plugin)
@@ -354,7 +399,9 @@ class PluginChain:
         """
         return json.dumps(self.snapshot(), ensure_ascii=False, allow_nan=False).encode("utf-8")
 
-    def load_state(self, state: bytes | dict):
+    def load_state(
+        self, state: bytes | dict, *, bridge_pythons: Mapping[str, str | Path | None] | None = None
+    ):
         """Replace the chain with effects restored from a saved snapshot.
 
         Parameters
@@ -362,6 +409,9 @@ class PluginChain:
         state : bytes or dict
             UTF-8 JSON bytes from save_state(), or a dictionary from snapshot().
             Referenced plugins must be available at their recorded paths or IDs.
+        bridge_pythons : mapping, optional
+            Trusted interpreter overrides keyed by saved instance ID. Matching live
+            handles otherwise retain their interpreter, then the chain default applies.
 
         Raises
         ------
@@ -397,26 +447,37 @@ class PluginChain:
             or not 1 <= channels <= 64
         ):
             raise AudioHostError("Invalid plugin chain audio configuration")
+        with self._lock:
+            interpreters = {
+                p.id: p.bridge_python
+                for p in self._plugins
+                if getattr(p, "bridge_python", None) is not None
+            }
+        if bridge_pythons is not None:
+            interpreters.update(bridge_pythons)
         plugins = []
-        try:
+        with ExitStack() as staged:
             for item in snapshot["plugins"]:
-                plugin = Plugin(PluginDescription(**item["plugin"]))
+                instance_id = item["instance_id"]
+                plugin = Plugin(
+                    PluginDescription(**item["plugin"]),
+                    mode=item.get("mode", self.mode),
+                    bridge_python=interpreters.get(instance_id, self.bridge_python),
+                )
+                staged.callback(plugin.close)
                 plugins.append(plugin)
                 plugin.load_state(base64.b64decode(item["state"], validate=True))
                 plugin.prepare(rate, block, channels)
                 plugin.bypassed = bool(item.get("bypassed", False))
-                plugin.id = item["instance_id"]
-        except BaseException:
-            for plugin in plugins:
-                plugin.close()
-            raise
-        with self._lock:
-            previous = self._owned
-            self._plugins, self._owned = tuple(plugins), set(plugins)
-            self.sample_rate, self.block_size, self.channels = rate, block, channels
-            self._position = 0
-        for plugin in previous:
-            plugin.close()
+                plugin.id = instance_id
+            with self._lock:
+                self._ensure_open()
+                previous = self._owned
+                self._plugins, self._owned = tuple(plugins), set(plugins)
+                self.sample_rate, self.block_size, self.channels = rate, block, channels
+                self._position = 0
+                staged.pop_all()
+        _close_all(previous)
 
     def render(
         self,
@@ -488,18 +549,28 @@ class PluginChain:
         if not self._render_lock.acquire(blocking=False):
             raise AudioHostError("A render is already running")
         clones = []
-        try:
+        with ExitStack() as cleanup:
+            cleanup.callback(self._render_lock.release)
             if cancel is not None and cancel.is_set():
                 raise AudioHostError("Render cancelled")
             if progress:
                 progress(0.0)
             with self._lock:
                 rate, block, channels = self.sample_rate, self.block_size, self.channels
-                snapshots = [plugin.snapshot() for plugin in self._plugins if not plugin.bypassed]
-            for item in snapshots:
+                snapshots = [
+                    (plugin.snapshot(), getattr(plugin, "bridge_python", self.bridge_python))
+                    for plugin in self._plugins
+                    if not plugin.bypassed
+                ]
+            for item, bridge_python in snapshots:
                 if cancel is not None and cancel.is_set():
                     raise AudioHostError("Render cancelled")
-                clone = Plugin(PluginDescription(**item["plugin"]))
+                clone = Plugin(
+                    PluginDescription(**item["plugin"]),
+                    mode=item.get("mode", self.mode),
+                    bridge_python=bridge_python,
+                )
+                cleanup.callback(clone.close)
                 clones.append(clone)
                 clone.load_state(base64.b64decode(item["state"]))
                 clone.prepare(rate, block, channels, offline=True)
@@ -537,10 +608,6 @@ class PluginChain:
                 cancel=cancel,
                 trim_tail_at=source.shape[1] if tail_seconds is None else None,
             )
-        finally:
-            for plugin in clones:
-                plugin.close()
-            self._render_lock.release()
 
     def close(self):
         """Close all owned effects and detach all borrowed effects.
@@ -556,8 +623,7 @@ class PluginChain:
                 self._closed = True
             else:
                 owned = set()
-        for plugin in owned:
-            plugin.close()
+        _close_all(owned)
 
     def __enter__(self):
         """Return this open chain for use in a with statement.

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import multiprocessing as mp
+import os
 import queue
+import sys
 import threading
 import time
 import weakref
@@ -11,19 +13,32 @@ import weakref
 from .errors import AudioHostError, HostCrashedError, HostTimeoutError
 
 
+if sys.platform == "win32":
+    import ctypes
+
+    _ole32 = ctypes.WinDLL("ole32")
+    _ole32.CoInitializeEx.restype = ctypes.HRESULT
+    _ole32.CoInitializeEx.argtypes = (ctypes.c_void_p, ctypes.c_ulong)
+    _ole32.CoUninitialize.argtypes = ()
+    _ole32.CoUninitialize.restype = None
+
+
+_wayland_socket_only = False
+
+
+def _prepare_bridge_environment():
+    # WAYLAND_SOCKET names an already-connected FD in the parent process.
+    global _wayland_socket_only
+    if sys.platform.startswith("linux") and os.environ.pop("WAYLAND_SOCKET", None) is not None:
+        _wayland_socket_only = not os.environ.get("WAYLAND_DISPLAY")
+
+
 def _platform_init(audio=False):
-    import sys
-
     if sys.platform == "win32":
-        import pythoncom
-
-        try:
-            pythoncom.CoInitializeEx(
-                pythoncom.COINIT_MULTITHREADED if audio else pythoncom.COINIT_APARTMENTTHREADED
-            )
-        except pythoncom.com_error:
-            return None
-        return pythoncom
+        # Establish the required apartment before pythoncom can use sys.coinit_flags.
+        apartment = 0 if audio else 2  # COINIT_MULTITHREADED / COINIT_APARTMENTTHREADED
+        _ole32.CoInitializeEx(None, apartment)
+        return _ole32
     if sys.platform == "darwin" and not audio:
         from .backends._window_cocoa import application
 
@@ -72,8 +87,7 @@ def _scan(format, path):
 
 
 def _entry(connection, format, path, plugin_id, inspection):
-    import sys
-
+    _prepare_bridge_environment()
     _run_worker(connection, format, path, plugin_id, inspection)
     if sys.platform == "win32":
         import win32api
@@ -85,8 +99,6 @@ def _entry(connection, format, path, plugin_id, inspection):
 
 
 def _run_worker(connection, format, path, plugin_id, inspection):
-    import sys
-
     instance = None
     ole = None
     audio_thread = None
@@ -106,6 +118,9 @@ def _run_worker(connection, format, path, plugin_id, inspection):
                 if operation == "editor_status":
                     window = instance.window
                     result = bool(window and window.open)
+                elif operation == "editor_hwnd":
+                    window = instance.window
+                    result = int(window.handle or 0) if window and window.open else 0
                 elif operation == "timing":
                     result = dict(timing)
                 else:
@@ -139,7 +154,13 @@ def _run_worker(connection, format, path, plugin_id, inspection):
                 if operation == "close":
                     break
                 # Reading editor state must not wait for a native modal dialog.
-                if operation in ("process", "process_buses", "timing", "editor_status"):
+                if operation in (
+                    "process",
+                    "process_buses",
+                    "timing",
+                    "editor_status",
+                    "editor_hwnd",
+                ):
                     response = invoke(operation, args, kwargs)
                 else:
                     done, response = threading.Event(), []

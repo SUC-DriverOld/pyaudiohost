@@ -17,3 +17,31 @@ jobs:
       - run: uv run pytest -m "not hardware"
       - run: uv run ruff check pyaudiohost examples tests
       - run: uv build
+
+  wayland-editor:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native editor component
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libwayland-bin wayland-protocols weston xvfb xauth xdotool
+          cmake -S native/wayland -B build/wayland -DPYAUDIOHOST_WAYLAND_TESTS=ON
+          # Reconfigure the existing checkout to exercise the dependency patch step.
+          cmake -S native/wayland -B build/wayland
+          cmake --build build/wayland --parallel 2
+      - name: Exercise a plug-in subsurface on Weston
+        run: |
+          unset DISPLAY
+          export XDG_RUNTIME_DIR="$(mktemp -d)" WAYLAND_DISPLAY=pyaudiohost-test
+          weston --backend=headless --renderer=pixman --socket="$WAYLAND_DISPLAY" --idle-time=0 --log="$RUNNER_TEMP/weston.log" &
+          compositor=$!
+          trap 'kill "$compositor" 2>/dev/null || true' EXIT
+          for i in {1..100}; do
+            test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
+            sleep 0.1
+          done
+          ctest --test-dir build/wayland --repeat until-fail:5 --output-on-failure
+      - name: Verify pointer and keyboard delivery to the Wayland plug-in
+        timeout-minutes: 2
+        run: xvfb-run -a sh native/wayland/tests/input.sh build/wayland/wayland-editor-test

@@ -8,20 +8,24 @@ or resampler. The standalone `examples/` directory provides those application
 responsibilities using separate script dependencies.
 
 Plugin ABIs use `ctypes`; native window management uses existing platform libraries:
-pywin32 on Windows, PyObjC on macOS, and python-xlib on Linux. Rubicon ObjC supplies
+pywin32 on Windows, PyObjC on macOS, and python-xlib for X11. On Linux the optional
+Wayland component creates xdg-shell windows and forwards VST3 client connections
+to the session compositor on a dedicated event thread. Rubicon ObjC supplies
 Objective-C completion blocks for AU operations. All host implementation code
 is Python; third-party plugin binaries are loaded at runtime.
 
 ## Worker processes and threads
 
-Each plugin handle launches one Python process using multiprocessing `spawn`.
-Inspection uses disposable processes so a scanner does not load plugin binaries
-into the caller. Regular handles exchange command messages and NumPy blocks over
-a multiprocessing pipe. Audio arrays are serialized/copied; shared-memory transfer
-is not currently implemented.
+Native plugins run in the application process. Separate instances share a bridge per interpreter across chains, and dedicated instances own one process each. Automatic resolves the mode before loading native code. Discovery still uses disposable scanners. Bridge audio crosses a local IPC connection and is copied.
 
-The worker creates the plugin on its main thread. It then starts a dedicated
-thread for audio requests:
+Each instance has a dedicated audio thread. Native instances share a lifecycle and
+editor thread on Windows and Linux until the last instance closes. On macOS,
+native lifecycle and editor calls use the application main thread. Each bridge
+services its instances on the bridge's main thread.
+
+On POSIX, a child forked after its parent initialized native hosting must use
+`spawn` or `exec` to start a fresh interpreter for native plugins. This also
+applies after the parent closes its native handles.
 
 1. Audio requests are processed without waiting for the main GUI event pump.
 2. Lifecycle, parameter/state, and editor requests are queued to the main thread.
@@ -88,10 +92,20 @@ counts. Progress and cancellation apply to the whole operation.
 
 ## Failures and shutdown
 
-A native plugin crash normally terminates its isolated worker rather than the
-application process. Communication failure becomes `HostCrashedError`. A timeout
-terminates/reaps the worker and becomes `HostTimeoutError`. A Python/native-operation
-error reported without a process crash becomes `AudioHostError`.
+A fatal native-mode crash terminates the application. A bridge crash invalidates
+every handle it hosts. A dedicated request timeout terminates its worker. A
+shared request timeout invalidates the affected handle and allows up to one
+additional second, capped at the configured worker timeout, for the bridge to
+acknowledge closure. If a close request times out, the host terminates the bridge
+and invalidates its handles. A backend error returned by an explicit shared
+close is reported to the caller. Sibling instances remain usable.
+
+A native request can be cancelled while queued or waiting for the instance lock.
+The handle remains usable and the backend skips the cancelled operation. Once
+the backend starts the operation, a timeout invalidates the handle and cleanup
+waits for the call to return. Synchronous calls on the owning thread, including
+plugin loading on the macOS main thread, report an overrun when native code
+returns control. Recoverable plugin errors raise `AudioHostError`.
 
 VST3 `setProcessing()` is an optional processing notification: some effects,
 including Ozone 12, return the SDK default `kNotImplemented`. The host allows that

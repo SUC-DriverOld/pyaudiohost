@@ -248,3 +248,56 @@ def test_optional_results_do_not_hide_audio_or_state_failures(
     }
     with pytest.raises(AudioHostError, match=message):
         getattr(backend, operation)(*args[operation])
+
+
+def test_factory_runloop_survives_original_backend(monkeypatch, tmp_path):
+    from pyaudiohost.backends._com import Interface, RunLoop, call, query, release
+    from pyaudiohost.backends._common import I, P
+
+    contexts = []
+    closed = []
+
+    def set_context(pointer):
+        contexts.append(pointer)
+        return 0
+
+    factory = Interface("factory3", [(I, (), lambda: 0)] * 6 + [(I, (P,), set_context)])
+    module = SimpleNamespace(factory=factory.pointer, close=lambda: closed.append(True))
+    monkeypatch.setattr(vst3.sys, "platform", "linux")
+    monkeypatch.setattr(vst3, "Module", lambda _: module)
+    monkeypatch.setattr(vst3, "bundle_binary", lambda path, _: path)
+
+    def attach():
+        backend = vst3.VST3Backend.__new__(vst3.VST3Backend)
+        backend._module_entry = vst3._retain_module(tmp_path)
+        backend._component_initialized = False
+        backend.runloop = RunLoop()
+        backend.window = None
+        backend._module_entry.set_factory_host(backend)
+        return backend
+
+    first, second = attach(), attach()
+    assert len(contexts) == 1
+    factory_loop = first._module_entry.factory_loop
+    loop_pointer = query(contexts[0], "runloop")
+    assert loop_pointer == factory_loop.pointer
+    calls = []
+
+    def tick():
+        calls.append(1)
+        if len(calls) == 1:
+            factory_loop.timers[timer.pointer] = (0.02, 0)
+            second.idle()
+
+    timer = Interface("unknown", [(None, (), tick)])
+    assert call(loop_pointer, 5, I, (P, C.c_uint64), (timer.pointer, 20)) == 0
+    release(loop_pointer)
+    factory_loop.timers[timer.pointer] = (0.02, 0)
+    second.idle()
+    assert not calls
+    first._release_interfaces()
+    assert timer.refs == 2 and not closed
+    second.idle()
+    assert calls == [1]
+    second._release_interfaces()
+    assert timer.refs == 1 and closed == [True]

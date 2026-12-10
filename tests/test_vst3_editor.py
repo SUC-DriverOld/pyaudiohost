@@ -11,6 +11,8 @@ from pyaudiohost.backends import vst3
 
 @pytest.fixture
 def editor(monkeypatch):
+    for variable in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE"):
+        monkeypatch.delenv(variable, raising=False)
     backend = vst3.VST3Backend.__new__(vst3.VST3Backend)
     backend.controller = 100
     backend.description = {"name": "Test instrument"}
@@ -70,6 +72,7 @@ def editor(monkeypatch):
             state.events.append("frame-set" if setting else "frame-clear")
             return -123 if setting and state.failure == "frame" else 0
         if slot == 4:
+            state.parent, state.platform = values
             state.events.append("attach")
             if state.failure == "attach":
                 return -123
@@ -169,3 +172,49 @@ def test_editor_cleanup_releases_the_view_and_parent_even_if_removal_raises(edit
     assert backend.view is backend.window is backend.frame is None
     backend.close_editor()
     assert editor.events.count("release") == 1
+
+
+def test_wayland_view_negotiates_frame_and_reopens_without_stale_parents(editor, monkeypatch):
+    from pyaudiohost.backends import _com, _wayland
+
+    monkeypatch.setattr(vst3.sys, "platform", "linux")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    editor.backend.runloop = _com.RunLoop()
+    handles = iter((120, 121))
+    closed = []
+    monkeypatch.setattr(
+        _wayland,
+        "library",
+        lambda: SimpleNamespace(
+            pah_wl_create=lambda *args: next(handles),
+            pah_wl_proxy=lambda handle, display, kind: handle + display + kind,
+            pah_wl_resize=lambda *args: None,
+            pah_wl_destroy=closed.append,
+        ),
+    )
+    for handle in (120, 121):
+        assert editor.backend.open_editor()
+        assert (editor.parent, editor.platform) == (None, b"WaylandSurfaceID")
+        frame = editor.backend.frame.pointer
+        names = ("frame", "wayland_frame", "runloop", "wayland_host")
+        for name in names:
+            source = _com.query(frame, name)
+            assert source
+            try:
+                for target in ("unknown", *names):
+                    result = _com.query(source, target)
+                    expected = (
+                        frame
+                        if target == "unknown"
+                        else editor.backend.frame.interfaces[_com.IDS[target]].pointer
+                    )
+                    assert result == expected
+                    _com.release(result)
+            finally:
+                _com.release(source)
+        interface = editor.backend.frame.interfaces[_com.IDS["wayland_frame"]]
+        assert _com.call(interface.pointer, 3, vst3.P, (vst3.P,), (10,)) == handle + 10
+        editor.backend.close_editor()
+        assert _com.call(interface.pointer, 3, vst3.P, (vst3.P,), (10,)) is None
+    assert closed == [120, 121]

@@ -3,3 +3,4 @@ recursive-include pyaudiohost *.py
 recursive-include docs *.md
 prune tests
 prune examples
+recursive-include native/wayland CMakeLists.txt *.cmake *.h *.hpp *.cpp *.txt *.patch *.map *.sh

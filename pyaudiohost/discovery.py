@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ._modes import resolve_mode
+from ._shared import inspect_bridge
 from ._worker import Worker
 from .errors import AudioHostError, UnsupportedFormatError
 
@@ -242,7 +244,9 @@ def find_plugin_paths(paths: Iterable[str | Path] | str | Path | None = None) ->
     return sorted(found)
 
 
-def inspect_plugin(path: str | Path, *, timeout: float = 20.0) -> list[PluginDescription]:
+def inspect_plugin(
+    path: str | Path, *, timeout: float = 20.0, bridge_python: str | Path | None = None
+) -> list[PluginDescription]:
     """Read all supported plugin-class descriptions from one candidate.
 
     Parameters
@@ -252,6 +256,8 @@ def inspect_plugin(path: str | Path, *, timeout: float = 20.0) -> list[PluginDes
         identifier. On macOS, ``au:system`` enumerates registered Audio Units.
     timeout : float, default 20.0
         Maximum inspection request time in seconds before the worker is terminated.
+    bridge_python : str or Path, optional
+        Windows x86 Python interpreter for inspecting 32-bit plugins.
 
     Returns
     -------
@@ -283,10 +289,12 @@ def inspect_plugin(path: str | Path, *, timeout: float = 20.0) -> list[PluginDes
         if str(path).startswith(("au:", "au3:"))
         else str(Path(path).expanduser().resolve())
     )
-    return [
-        PluginDescription(**item)
-        for item in Worker(format, target, timeout=timeout, inspection=True).initial
-    ]
+    _, executable = resolve_mode("dedicated", format, target, bridge_python)
+    if executable:
+        descriptions = inspect_bridge(format, target, executable, timeout)
+    else:
+        descriptions = Worker(format, target, timeout=timeout, inspection=True).initial
+    return [PluginDescription(**item) for item in descriptions]
 
 
 def probe_aax(path: str | Path, *, timeout: float = 20.0) -> dict[str, Any]:
@@ -329,6 +337,7 @@ def scan_plugins(
     timeout: float = 20.0,
     include_instruments: bool = False,
     probe_aax_plugins: bool = False,
+    bridge_python: str | Path | None = None,
 ) -> ScanResult:
     """Inspect candidates and collect metadata without aborting on host failures.
 
@@ -339,6 +348,8 @@ def scan_plugins(
         platform defaults and also enumerates registered Audio Units on macOS.
     timeout : float, default 20.0
         Inspection timeout in seconds for each candidate, not the whole scan.
+    bridge_python : str or Path, optional
+        Windows x86 Python interpreter for inspecting 32-bit candidates.
     include_instruments : bool, default False
         Include instrument descriptions. Load a selected description and pass
         MidiNote events to Plugin.process() to generate instrument audio.
@@ -359,6 +370,7 @@ def scan_plugins(
     Use a ``__main__`` guard when starting a scan from an application script.
     """
     result = ScanResult()
+    options = {"bridge_python": bridge_python} if bridge_python is not None else {}
     for path in find_plugin_paths(paths):
         try:
             if path.suffix.lower() == ".aaxplugin":
@@ -367,7 +379,7 @@ def scan_plugins(
                 continue
             result.plugins.extend(
                 item
-                for item in inspect_plugin(path, timeout=timeout)
+                for item in inspect_plugin(path, timeout=timeout, **options)
                 if include_instruments or not item.is_instrument
             )
         except AudioHostError as error:
