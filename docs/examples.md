@@ -19,7 +19,7 @@ Plugin editor support does not depend on Tk.
 1. Select **Open audio** and choose a supported audio file.
 2. Choose a discovered plugin, **Plugin file**, or **Plugin bundle**.
 3. Select **Add plugin**. If the module contains several effects, select one in
-   the searchable effect list. Its native editor opens in its own process.
+   the searchable effect list. Its editor opens in a native window.
 4. Select **Play**, then adjust controls in the plugin editor.
 5. Use the chain controls to bypass, reorder, remove, reopen, or close editors.
 6. Set a tail duration or `auto`, then select **Render to WAV**.

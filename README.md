@@ -1,8 +1,7 @@
 # pyaudiohost
 
-A pure Python audio effect and instrument host with NumPy input/output and native plugin
-editors. Plugin interfaces use `ctypes`; each plugin runs in an isolated Python
-process, with audio processing independent of the editor event loop.
+A Python audio effect and instrument host with NumPy input/output and native plugin
+editors. Plugin interfaces use `ctypes`; plugins run in the application or in bridge processes, with audio processing independent of the editor event loop.
 
 - VST2 and VST3 effects on Windows, macOS, and Linux.
 - Audio Unit v2/v3 effects on macOS.
@@ -59,10 +58,40 @@ For a plugin bundle, pass the outer bundle directory (such as `Effect.vst3`),
 not a binary inside its `Contents/` directory. Single-file plugins accept the file
 path directly.
 
-Use the `__main__` guard because plugin workers use multiprocessing spawn.
+Keep the `__main__` guard when using discovery or dedicated workers.
 [Array processing](docs/array-processing.md) covers continuous audio blocks;
 [rendering](docs/rendering.md) covers progress, tails, cancellation, and background
 GUI integration.
+
+## Plugin loading modes
+
+`Plugin`, `load_plugin` and `PluginChain` default to `mode="native"`. To retain the previous per-instance process isolation, use `mode="dedicated"`.
+
+| Mode | Execution and failure scope |
+| --- | --- |
+| `native` | Runs in the application's Python process. A fatal plugin crash can terminate the application. |
+| `separate` | Shares a bridge with other instances using the same interpreter, including across chains. Closing one instance releases only that instance. A bridge crash invalidates all its handles. |
+| `dedicated` | Starts one worker per instance. A worker crash affects that instance. |
+| `automatic` | Selects native for a compatible binary and a shared bridge for a supported foreign architecture. |
+
+```python
+with PluginChain(mode="separate") as chain:
+    eq = chain.add_plugin(eq_path)
+    limiter = chain.add_plugin(limiter_path)
+    synth = chain.add_plugin(synth_path, mode="dedicated")
+    print(eq.mode, eq.effective_mode)
+```
+
+Loading fixes the instance's mode. To change it, save its state, create a new instance and restore the state. A chain borrows an existing handle in its original mode. Clones and offline renders preserve each instance's requested mode. Chain snapshots store the requested mode. Restoring into the same chain reuses each matching instance's configured bridge interpreter. For another chain, pass trusted overrides as `chain.load_state(state, bridge_pythons={instance_id: python_path})`; other instances use the chain default. Interpreter paths are never taken from the snapshot. Older snapshots inherit that chain's mode.
+
+On Windows, x64 Python can load an x86 VST2 or VST3 plugin using a 32-bit Python interpreter with the same version of `pyaudiohost` and its dependencies installed. Pass its executable as `bridge_python` on a plugin, chain or individual addition, or set `PYAUDIOHOST_BRIDGE_PYTHON`. An explicit argument takes precedence.
+
+```python
+with Plugin(plugin_path, mode="automatic", bridge_python=r"C:\Python32\python.exe") as effect:
+    print(effect.effective_mode)  # separate for an x86 binary
+```
+
+On macOS, in-process editors use the application's main thread. Run the Cocoa event loop while the editor is open or background threads are requesting lifecycle operations. Discovery uses isolated scanner processes. Pass the same bridge interpreter to `inspect_plugin` or `scan_plugins` to inspect x86 candidates.
 
 ## Try the standalone player
 

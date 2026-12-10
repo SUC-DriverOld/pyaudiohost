@@ -5,15 +5,16 @@ from __future__ import annotations
 _application = None
 
 
-def application():
+def application(*, in_process=False):
     """Initialize the worker as an editor-capable app without its own Dock icon."""
     global _application
     if _application is None:
         import AppKit as A
 
         app = A.NSApplication.sharedApplication()
-        app.setActivationPolicy_(A.NSApplicationActivationPolicyAccessory)
-        app.finishLaunching()
+        if not in_process:
+            app.setActivationPolicy_(A.NSApplicationActivationPolicyAccessory)
+            app.finishLaunching()
         _application = app
     return _application
 
@@ -67,6 +68,8 @@ class NativeWindow:
 
     def pump(self):
         pump_events()
+        if not self.open:
+            return
         self.open = bool(self._window.isVisible() or self._window.isMiniaturized())
         frame = self._window.contentView().frame()
         size = int(frame.size.width), int(frame.size.height)

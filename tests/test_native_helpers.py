@@ -1,5 +1,8 @@
 import ctypes as C
+import sys
 import time
+
+import pytest
 
 from pyaudiohost.backends._com import (
     Interface,
@@ -110,3 +113,32 @@ def test_runloop_timer_can_unregister_itself_during_callback():
     runloop.pump()
     assert calls == [1]
     runloop.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux VST3 event loop")
+def test_runloop_dispatches_low_and_high_fds_with_an_invalid_registration():
+    import fcntl
+    import os
+    import resource
+    from contextlib import ExitStack
+
+    soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft_limit != resource.RLIM_INFINITY and soft_limit <= 1024:
+        pytest.skip("Process FD limit is too low to create a high-numbered descriptor")
+    received = []
+    loop = RunLoop()
+    with ExitStack() as stack:
+        low, writer = os.pipe()
+        stack.callback(os.close, low)
+        stack.callback(os.close, writer)
+        high = fcntl.fcntl(low, fcntl.F_DUPFD, 1024)
+        stack.callback(os.close, high)
+        invalid = os.dup(low)
+        os.close(invalid)
+        handlers = [Interface("unknown", [(None, (I,), received.append)]) for _ in range(3)]
+        stack.callback(loop.close)
+        for handler, fd in zip(handlers, (low, high, invalid), strict=True):
+            assert loop.register_event(handler.pointer, fd) == 0
+        os.write(writer, b"x")
+        loop.pump()
+        assert sorted(received) == [low, high]
