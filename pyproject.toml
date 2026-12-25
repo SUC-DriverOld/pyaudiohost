@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyaudiohost"
-version = "0.1.0"
+version = "0.2.0"
 description = "Python audio effect and instrument hosting with VST2/VST3/AU plugin editors"
 authors = [{ name = "Sucial", email = "1584846096@qq.com" }]
 keywords = [

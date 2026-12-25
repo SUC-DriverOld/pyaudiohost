@@ -32,7 +32,7 @@ from .host import AudioHost, Host, PluginChain
 from .midi import MidiNote
 from .plugin import Plugin, load_plugin
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = [
     "AudioHost",
     "AudioHostError",
