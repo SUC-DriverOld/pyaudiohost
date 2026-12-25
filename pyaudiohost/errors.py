@@ -5,8 +5,8 @@ class AudioHostError(RuntimeError):
     """Base exception for host, native plugin, and worker operation failures.
 
     A recoverable native operation error includes its original type and message
-    in the text. Crash and timeout subclasses identify unusable worker handles;
-    discard those handles and load new instances before trying again. Invalid
+    in the text. A worker crash invalidates its handles. Timeout recovery depends
+    on the hosting mode and whether the request had started. Invalid
     public arguments can instead raise ValueError.
     """
 
@@ -21,11 +21,12 @@ class HostCrashedError(AudioHostError):
 
 
 class HostTimeoutError(AudioHostError, TimeoutError):
-    """A worker operation exceeded its deadline and the worker was terminated.
+    """A plugin operation exceeded its deadline.
 
-    The timed-out handle must be replaced with a new instance. Inherits from
-    both AudioHostError and Python's TimeoutError so callers can catch either
-    the host-specific failure or a general timeout.
+    A native request cancelled while queued leaves the handle usable. An
+    in-flight native timeout or a bridge request timeout invalidates the
+    affected handle. A shared close timeout terminates its bridge. Callers
+    can catch this exception as AudioHostError or Python's TimeoutError.
     """
 
 

@@ -89,8 +89,8 @@ Use one processing stream per plugin instance. Do not pass the same live instanc
 to independently running chains. The command channel serializes access, but that
 does not make shared DSP history appropriate for unrelated audio streams.
 
-Native processing happens in a dedicated thread inside each plugin worker.
-Lifecycle operations and editor events use the worker's main thread. IPC calls
+Native processing happens in a dedicated thread for each instance.
+Lifecycle operations and editor events use the plugin UI thread. Processing calls
 are blocking, so run audio production in an application worker and buffer device
 output appropriately. This design does not offer a hard real-time scheduling
 guarantee. See [architecture](architecture.md).

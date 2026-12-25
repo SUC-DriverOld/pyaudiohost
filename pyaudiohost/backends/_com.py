@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes as C
 import io
 import os
+import threading
 import uuid
 
 from ._common import FUN, D, I, P, U
@@ -333,6 +334,7 @@ class RunLoop(Interface):
     def __init__(self, owner=None):
         self.events = {}
         self.timers = {}
+        self._lock = threading.RLock()
         super().__init__(
             "runloop",
             [
@@ -345,33 +347,37 @@ class RunLoop(Interface):
         )
 
     def register_event(self, handler, fd):
-        if not handler or fd < 0 or len(self.events) >= 256:
+        if not handler or fd < 0:
             return -1
-        self.unregister_event(handler)
-        call(handler, 1, U)
-        self.events[handler] = fd
-        return 0
+        return self._register(self.events, handler, fd)
 
     def unregister_event(self, handler):
-        if handler in self.events:
-            del self.events[handler]
-            release(handler)
-        return 0
+        return self._unregister(self.events, handler)
 
     def register_timer(self, handler, milliseconds):
         import time
 
-        if not handler or not 0 < milliseconds <= 3600000 or len(self.timers) >= 256:
+        if not handler or not 0 < milliseconds <= 3600000:
             return -1
-        self.unregister_timer(handler)
-        call(handler, 1, U)
         interval = milliseconds / 1000
-        self.timers[handler] = (interval, time.monotonic() + interval)
-        return 0
+        return self._register(self.timers, handler, (interval, time.monotonic() + interval))
 
     def unregister_timer(self, handler):
-        if handler in self.timers:
-            del self.timers[handler]
+        return self._unregister(self.timers, handler)
+
+    def _register(self, handlers, handler, value):
+        with self._lock:
+            if handler not in handlers:
+                if len(handlers) >= 256:
+                    return -1
+                call(handler, 1, U)
+            handlers[handler] = value
+        return 0
+
+    def _unregister(self, handlers, handler):
+        with self._lock:
+            removed = handlers.pop(handler, None)
+        if removed is not None:
             release(handler)
         return 0
 
@@ -379,31 +385,47 @@ class RunLoop(Interface):
         import select
         import time
 
-        entries = list(self.events.items())
+        with self._lock:
+            entries = list(self.events.items())
+            timers = list(self.timers.items())
         if entries:
-            try:
-                ready, _, _ = select.select([fd for _, fd in entries], [], [], 0)
-            except (OSError, ValueError):
-                ready = []
+            poller = select.poll()
+            for fd in {fd for _, fd in entries}:
+                poller.register(fd, select.POLLIN)
+            ready = {
+                fd
+                for fd, flags in poller.poll(0)
+                if flags & (select.POLLIN | select.POLLHUP | select.POLLERR)
+            }
             for handler, fd in entries:
-                if fd in ready and self.events.get(handler) == fd:
+                if fd not in ready:
+                    continue
+                with self._lock:
+                    if self.events.get(handler) != fd:
+                        continue
                     call(handler, 1, U)
-                    try:
-                        call(handler, 3, None, (I,), (fd,))
-                    finally:
-                        release(handler)
-        now = time.monotonic()
-        for handler, (interval, due) in list(self.timers.items()):
-            if now >= due and handler in self.timers:
-                self.timers[handler] = (interval, now + interval)
-                call(handler, 1, U)
                 try:
-                    call(handler, 3, None)
+                    call(handler, 3, None, (I,), (fd,))
                 finally:
                     release(handler)
+        now = time.monotonic()
+        for handler, (interval, due) in timers:
+            if now < due:
+                continue
+            with self._lock:
+                if self.timers.get(handler) != (interval, due):
+                    continue
+                self.timers[handler] = (interval, now + interval)
+                call(handler, 1, U)
+            try:
+                call(handler, 3, None)
+            finally:
+                release(handler)
 
     def close(self):
-        for handler in list(self.events):
-            self.unregister_event(handler)
-        for handler in list(self.timers):
-            self.unregister_timer(handler)
+        with self._lock:
+            handlers = [*self.events, *self.timers]
+            self.events.clear()
+            self.timers.clear()
+        for handler in handlers:
+            release(handler)

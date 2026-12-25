@@ -7,6 +7,7 @@ import os
 import queue
 import struct
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +26,18 @@ from ._com import (
     query,
     release,
 )
-from ._common import D, I, P, U, bundle_binary, channel_pointers, check, text, utf16
+from ._common import (
+    D,
+    I,
+    P,
+    U,
+    bundle_binary,
+    channel_pointers,
+    check,
+    text,
+    unload_library,
+    utf16,
+)
 from ._vst3_events import EventList
 from ._window import NativeWindow, Rect
 
@@ -144,6 +156,13 @@ class Module:
         self.factory = None
         self.exit = None
         self.bundle = None
+        try:
+            self._open()
+        except BaseException:
+            self.close()
+            raise
+
+    def _open(self):
         if os.name == "nt" and hasattr(self.library, "InitDll"):
             self.library.InitDll.restype = C.c_bool
             if not self.library.InitDll():
@@ -250,21 +269,122 @@ class Module:
             self.bundle = None
         library, self.library = self.library, None
         if library:
-            # ctypes does not release the OS module handle. Unload while Python's
-            # runtime/services still exist, rather than during process teardown.
-            if os.name == "nt":
-                import win32api
+            unload_library(library)
 
-                win32api.FreeLibrary(library._handle)
-            else:
-                from _ctypes import dlclose
 
-                dlclose(library._handle)
+_module_lock = threading.RLock()
+_loaded_modules = {}
+
+
+class _HostContext(Interface):
+    def __init__(self, owner=None):
+        self.messages = []
+        self._message_lock = threading.Lock()
+        super().__init__(
+            "host",
+            [(I, (P,), self._host_name), (I, (P, P, C.POINTER(P)), self._create_message)],
+            owner,
+        )
+
+    def _host_name(self, target):
+        name = "PyAudioHost".encode("utf-16-le") + b"\0\0"
+        C.memmove(target, name, len(name))
+        return 0
+
+    def _create_message(self, cid, requested, output):
+        output[0] = None
+        key = C.string_at(requested, 16)
+        if key not in (IDS["message"], IDS["attributes"]):
+            return -1
+        message = Message()
+        with self._message_lock:
+            self.messages = [
+                item for item in self.messages if item.message.refs or item.attributes.refs
+            ]
+            self.messages.append(message)
+        output[0] = message.message.pointer if key == IDS["message"] else message.attributes.pointer
+        return 0
+
+
+class _ModuleEntry:
+    def __init__(self, key, path):
+        self.key = key
+        self.module = Module(path)
+        self.references = 1
+        self.factory_host = None
+        self.factory_loop = None
+        self.driver = None
+        self._pump_lock = threading.Lock()
+
+    def set_factory_host(self, backend):
+        with _module_lock:
+            if self.factory_host is not None:
+                return
+            factory = query(self.module.factory, "factory3")
+            if factory:
+                try:
+                    self.factory_host = _HostContext()
+                    if sys.platform.startswith("linux"):
+                        self.factory_loop = RunLoop(self.factory_host)
+                        self.driver = id(backend)
+                    call(factory, 9, I, (P,), (self.factory_host.pointer,))
+                finally:
+                    release(factory)
+
+    def pump_factory(self, backend):
+        if self.factory_loop is None or not self._pump_lock.acquire(blocking=False):
+            return
+        try:
+            # One live UI thread drives the factory until its instance closes.
+            if self.driver is None:
+                self.driver = id(backend)
+            if self.driver == id(backend):
+                self.factory_loop.pump()
+        finally:
+            self._pump_lock.release()
+
+
+def _retain_module(path):
+    key = bundle_binary(path, "vst3").resolve()
+    with _module_lock:
+        entry = _loaded_modules.get(key)
+        if entry is None:
+            entry = _ModuleEntry(key, path)
+            _loaded_modules[key] = entry
+        else:
+            entry.references += 1
+        return entry
+
+
+def _release_module(entry, backend):
+    with _module_lock:
+        if entry.driver == id(backend):
+            entry.driver = None
+        entry.references -= 1
+        if entry.references == 0:
+            try:
+                try:
+                    if entry.factory_loop is not None:
+                        entry.factory_loop.close()
+                finally:
+                    entry.module.close()
+            finally:
+                _loaded_modules.pop(entry.key, None)
+                entry.factory_host = entry.factory_loop = None
 
 
 class VST3Backend:
     def __init__(self, path, plugin_id=None):
-        self.module = Module(path)
+        self._component_initialized = False
+        self._module_entry = _retain_module(path)
+        self.module = self._module_entry.module
+        try:
+            self._initialize(plugin_id)
+        except BaseException:
+            self._release_interfaces()
+            raise
+
+    def _initialize(self, plugin_id):
         descriptions = self.module.scan()
         self.description = (
             next((item for item in descriptions if item["id"] == plugin_id), None)
@@ -278,7 +398,6 @@ class VST3Backend:
             raise AudioHostError("VST3 plugin class was not found")
         self.pending = {}
         self.controller_updates = queue.SimpleQueue()
-        self.messages = []
         self.restart_flags = 0
         self.window = None
         self.view = None
@@ -288,11 +407,7 @@ class VST3Backend:
         self.prepared = False
         self._controller_separate = False
         self.interfaces = {}
-        self.host = Interface(
-            "host",
-            [(I, (P,), self._host_name), (I, (P, P, C.POINTER(P)), self._create_message)],
-            self,
-        )
+        self.host = _HostContext(self)
         self.runloop = RunLoop(self) if sys.platform.startswith("linux") else None
         self.handler = Interface(
             "handler",
@@ -304,12 +419,10 @@ class VST3Backend:
             ],
             self,
         )
-        factory3 = query(self.module.factory, "factory3")
-        if factory3:
-            call(factory3, 9, I, (P,), (self.host.pointer,))
-            release(factory3)
+        self._module_entry.set_factory_host(self)
         self.component = self.module.create(bytes.fromhex(self.description["id"][5:]), "component")
         check(call(self.component, 3, I, (P,), (self.host.pointer,)), "VST3 initialize")
+        self._component_initialized = True
         self.processor = query(self.component, "processor")
         if not self.processor:
             raise AudioHostError("The VST3 component has no audio processor")
@@ -348,23 +461,27 @@ class VST3Backend:
         self.offline = False
         self._parameter_ids = None
 
-    def _host_name(self, target):
-        name = "PyAudioHost".encode("utf-16-le") + b"\0\0"
-        C.memmove(target, name, len(name))
-        return 0
-
-    def _create_message(self, cid, requested, output):
-        output[0] = None
-        key = C.string_at(requested, 16)
-        if key not in (IDS["message"], IDS["attributes"]):
-            return -1
-        self.messages = [
-            message for message in self.messages if message.message.refs or message.attributes.refs
-        ]
-        message = Message()
-        self.messages.append(message)
-        output[0] = message.message.pointer if key == IDS["message"] else message.attributes.pointer
-        return 0
+    def _release_interfaces(self):
+        left, right = getattr(self, "connections", (None, None))
+        if left and right:
+            call(left, 4, I, (P,), (right,))
+            call(right, 4, I, (P,), (left,))
+        release(left)
+        release(right)
+        controller = getattr(self, "controller", None)
+        if controller:
+            call(controller, 16, I, (P,), (None,))
+            if self._controller_separate:
+                call(controller, 4)
+            release(controller)
+        release(getattr(self, "processor", None))
+        if self._component_initialized:
+            call(self.component, 4)
+        release(getattr(self, "component", None))
+        runloop = getattr(self, "runloop", None)
+        if runloop is not None:
+            runloop.close()
+        _release_module(self._module_entry, self)
 
     def _edit(self, parameter, value):
         self.pending[parameter] = max(0.0, min(1.0, value))
@@ -804,10 +921,12 @@ class VST3Backend:
 
     def idle(self):
         if self.runloop:
+            self._module_entry.pump_factory(self)
             self.runloop.pump()
-        if self.window:
-            self.window.pump()
-            if not self.window.open:
+        window = self.window
+        if window:
+            window.pump()
+            if self.window is window and not window.open:
                 self.close_editor()
 
     def close_editor(self):
@@ -835,20 +954,4 @@ class VST3Backend:
     def close(self):
         self.close_editor()
         self._deactivate()
-        left, right = self.connections
-        if left and right:
-            call(left, 4, I, (P,), (right,))
-            call(right, 4, I, (P,), (left,))
-        release(left)
-        release(right)
-        if self.controller:
-            call(self.controller, 16, I, (P,), (None,))
-            if self._controller_separate:
-                call(self.controller, 4)
-            release(self.controller)
-        release(self.processor)
-        call(self.component, 4)
-        release(self.component)
-        if self.runloop:
-            self.runloop.close()
-        self.module.close()
+        self._release_interfaces()

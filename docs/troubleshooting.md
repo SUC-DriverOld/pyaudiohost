@@ -71,10 +71,14 @@ failure by matching their text.
 
 ## Worker timeouts and native crashes
 
-`HostTimeoutError` means the host terminated an unresponsive worker. A
-`HostCrashedError` means the worker exited or communication failed. Close/discard
-that handle and create a fresh one. Increasing `timeout=` may help unusually slow
-initialization, but does not repair a native crash.
+`HostTimeoutError` means an operation exceeded its deadline. Check `plugin.closed`
+when handling a native timeout. If the request expires in a queue or while waiting
+for the instance lock, the plugin remains usable. An operation that times out
+inside native code invalidates its handle. On the owning thread, the exception
+is delivered when the plugin returns control.
+In shared mode, replace the timed-out handle. If the bridge could not acknowledge
+closure, reload its other instances as well. Dedicated timeouts require a new
+worker. `HostCrashedError` indicates a worker exit or communication failure.
 
 Calls requiring the main thread can wait while a native dialog or modal window
 interaction is active. Audio processing uses a separate thread so normal editor

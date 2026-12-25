@@ -38,6 +38,25 @@ The standalone player declares its own SoundDevice and SoundFile dependencies.
 `uv run --script examples/player.py` resolves those independently using the
 script's inline dependency metadata.
 
+## Frozen applications
+
+When packaging a host with PyInstaller, call `multiprocessing.freeze_support()`
+in the executable entry point before initializing the GUI or loading plugins.
+This lets the executable start a worker for shared and dedicated processing.
+
+```python
+if __name__ == "__main__":
+    from multiprocessing import freeze_support
+
+    freeze_support()
+    from my_application import main
+
+    main()
+```
+
+A shared bridge using the host interpreter inherits the host's Python search
+paths at startup. An external 32-bit bridge uses its own installed package and dependencies.
+
 ## Native platform requirements
 
 On Windows, the editor container uses Win32 through pywin32. On macOS, it uses
@@ -50,8 +69,7 @@ Headless array processing does not create an editor window. The plugin itself
 may still have platform, graphics, licensing, or session requirements.
 
 Install compatible plugin binaries yourself. The Python package does not bundle
-plugins, plugin licenses, or vendor SDKs. A 64-bit Python process cannot load a
-32-bit plugin. See [platform support](platform-support.md) for format limitations.
+plugins, plugin licenses, or vendor SDKs. Windows x64 applications can use a 32-bit Python bridge for x86 plugins. Configure the bridge as described in the [loading modes guide](../README.md#plugin-loading-modes). See [platform support](platform-support.md) for format limitations.
 
 ## Plugin bundle paths
 

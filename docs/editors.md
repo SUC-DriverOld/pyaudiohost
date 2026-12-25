@@ -8,7 +8,7 @@ effect.close_editor()
 ```
 
 `open_editor()` returns after the view is attached. Each plugin has its own native
-OS window in its isolated worker process. The host does not require the application
+OS window in the selected host process. The host does not require the application
 to use a particular GUI toolkit or to supply a parent window handle.
 
 ## Window implementation
@@ -35,7 +35,7 @@ Workers continue servicing Cocoa events and timers when no editor is open.
 ## Threading and window dragging
 
 Native window creation, event pumping, view attachment, state operations, and
-plugin lifecycle calls run on the worker's main thread. Audio blocks are serviced
+plugin lifecycle calls run on the plugin UI thread. Native mode on macOS uses the application main thread. Audio blocks are serviced
 by a separate thread, with lifecycle changes synchronized against processing.
 
 Windows runs a nested message loop while a user holds a title bar, drags a window,
@@ -52,7 +52,7 @@ such operations from an application's audio production path.
 Closing the title bar removes the editor view but keeps the effect loaded and
 processing. `editor_is_open` reflects the window's status. The same handle can
 open its editor again later. Closing the plugin or owning chain closes its editor
-and worker as well.
+and releases its instance.
 
 Minimizing a macOS editor preserves its view and settings; restoring it displays
 the same editor. A minimized editor still counts as open.

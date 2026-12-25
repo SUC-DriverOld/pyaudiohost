@@ -70,7 +70,7 @@ def test_native_cocoa_closed_editors_allow_reopen_add_and_remove(path, monkeypat
     if path is None:
         pytest.skip("Install FabFilter Pro-C 2/Pro-Q 4/Pro-L 2 or Ozone 12 AU")
     monkeypatch.setattr(workers, "_entry", cocoa_editor_entry)
-    with PluginChain() as chain:
+    with PluginChain(mode="dedicated") as chain:
         plugin = chain.add_plugin(path)
         process = plugin._worker._process
         wait_for_window(plugin, "open", False)

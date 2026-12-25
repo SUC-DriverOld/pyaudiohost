@@ -106,6 +106,6 @@ VST2 Carbon editors and pure native Wayland editor attachment are not implemente
 Linux editors need X11 or XWayland. Audio Unit tempo/transport callbacks are not
 forwarded by the current AU backend. AAX processing/editor hosting remains reserved.
 
-Each plugin runs in its own process, which limits a native crash to that worker.
-This is not a security sandbox. Audio transfer uses blocking IPC and Python
+A fatal plugin crash affects the application in native mode, one bridge group in separate mode, and one instance in dedicated mode.
+This is not a security sandbox. Bridge audio transfer uses blocking IPC and Python
 scheduling, so applications need buffering appropriate to their playback backend.

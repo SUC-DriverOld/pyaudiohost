@@ -11,7 +11,7 @@ import numpy as np
 
 from .._channels import adapt_channels, bus_config, requested_buses
 from ..errors import AudioHostError
-from ._common import F, I, P, bundle_binary, channel_pointers, text
+from ._common import F, I, P, bundle_binary, channel_pointers, text, unload_library
 from ._window import NativeWindow
 
 
@@ -130,6 +130,14 @@ class VST2Backend:
         self._directory = C.create_string_buffer(os.fsencode(Path(path).parent))
         self._callback = CALLBACK(self._host)
         self.library = C.CDLL(str(bundle_binary(path, "vst2")))
+        self.effect = None
+        try:
+            self._open(path, plugin_id)
+        except BaseException:
+            self.close()
+            raise
+
+    def _open(self, path, plugin_id):
         entry = next(
             (
                 getattr(self.library, name)
@@ -144,6 +152,7 @@ class VST2Backend:
         entry.restype = EFFECT_P
         self.effect = entry(self._callback)
         if not self.effect or self.effect.contents.magic != 0x56737450:
+            self.effect = None
             raise AudioHostError("The binary did not return a valid VST2 effect")
         self.dispatch(0)
         effect = self.effect.contents
@@ -152,7 +161,6 @@ class VST2Backend:
             or not 0 <= effect.inputs <= 64
             or not 0 < effect.outputs <= 64
         ):
-            self.dispatch(1)
             raise AudioHostError("Invalid VST2 channel or parameter count")
         self.description = {
             "id": f"vst2:{effect.unique_id & 0xFFFFFFFF:08X}",
@@ -472,10 +480,12 @@ class VST2Backend:
         return True
 
     def idle(self):
-        if self.window:
-            self.window.pump()
-            self.dispatch(19)
-            if not self.window.open:
+        window = self.window
+        if window:
+            window.pump()
+            if self.window is window and window.open:
+                self.dispatch(19)
+            if self.window is window and not window.open:
                 self.close_editor()
 
     def close_editor(self):
@@ -493,3 +503,6 @@ class VST2Backend:
         if self.effect:
             self.dispatch(1)
             self.effect = None
+        library, self.library = self.library, None
+        if library is not None:
+            unload_library(library)

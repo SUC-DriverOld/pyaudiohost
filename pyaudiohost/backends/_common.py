@@ -1,10 +1,9 @@
-"""Shared native helpers. All code in this package runs in a disposable process."""
+"""Shared native helpers. Platform-specific module and channel utilities."""
 
 from __future__ import annotations
 
 import ctypes as C
 import os
-import platform
 import plistlib
 import sys
 from pathlib import Path
@@ -49,32 +48,33 @@ def bundle_binary(path: str | Path, format: str) -> Path:
         if not executable or Path(executable).name != executable:
             raise AudioHostError("Invalid bundle executable name")
         result = path / "Contents/MacOS" / executable
-    elif os.name == "nt":
-        folder = (
-            path
-            / "Contents"
-            / ("arm64ec-win" if platform.machine().lower() == "arm64" else "x86_64-win")
-        )
-        if format == "aax":
-            folder = path / "Contents/x64"
+    elif sys.platform == "win32":
+        from .._modes import windows_bundle_folder
+
+        folder = windows_bundle_folder(path, format)
         candidates = list(folder.glob("*." + ("aaxplugin" if format == "aax" else "vst3")))
         if len(candidates) != 1:
             raise AudioHostError(f"Expected one {format} binary in {folder}")
         result = candidates[0]
     else:
-        machine = platform.machine().lower()
-        folder = (
-            path
-            / "Contents"
-            / ({"aarch64": "aarch64-linux", "arm64": "aarch64-linux"}.get(machine, "x86_64-linux"))
-        )
-        candidates = list(folder.glob("*.so"))
-        if len(candidates) != 1:
-            raise AudioHostError(f"Expected one plugin binary in {folder}")
-        result = candidates[0]
+        from .._modes import linux_bundle_binary
+
+        result = linux_bundle_binary(path)
     if not result.is_file():
         raise AudioHostError(f"Plugin binary is missing: {result}")
     return result
+
+
+def unload_library(library):
+    """Release a ctypes module handle after all of its live instances have closed."""
+    if os.name == "nt":
+        import win32api
+
+        win32api.FreeLibrary(library._handle)
+    else:
+        from _ctypes import dlclose
+
+        dlclose(library._handle)
 
 
 def channel_pointers(audio: np.ndarray):

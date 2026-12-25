@@ -769,9 +769,10 @@ class AUBackend:
         return True
 
     def idle(self):
-        if self.window:
-            self.window.pump()
-            if not self.window.open:
+        window = self.window
+        if window:
+            window.pump()
+            if self.window is window and not window.open:
                 self.close_editor()
 
     def close_editor(self):

@@ -24,13 +24,25 @@ import numpy as np
 from pyaudiohost import PluginChain, find_plugin_paths, inspect_plugin
 
 
+def _drag_target(plugin, user):
+    from ctypes import wintypes as W
+
+    handle = plugin._worker.request("editor_hwnd")
+    if not handle or not user.IsWindowVisible(handle):
+        raise RuntimeError("The requested plugin editor has no visible window")
+    pid = W.DWORD()
+    thread = user.GetWindowThreadProcessId(handle, C.byref(pid))
+    if not thread:
+        raise RuntimeError("Could not find the requested plugin editor's window thread")
+    return handle, thread
+
+
 def check_window_move(plugin, block=None, session=None):
     if sys.platform != "win32":
         raise RuntimeError("--drag-test requires Windows")
     from ctypes import wintypes as W
 
     user = C.WinDLL("user32", use_last_error=True)
-    enum_proc = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
 
     class ThreadInfo(C.Structure):
         _fields_ = (
@@ -41,26 +53,11 @@ def check_window_move(plugin, block=None, session=None):
 
     user.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
     user.GetWindowThreadProcessId.restype = W.DWORD
-    user.EnumWindows.argtypes = [enum_proc, W.LPARAM]
     user.IsWindowVisible.argtypes = [W.HWND]
     user.IsWindowVisible.restype = W.BOOL
     user.GetGUIThreadInfo.argtypes = [W.DWORD, C.POINTER(ThreadInfo)]
     user.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
-    handles = []
-
-    def visit(handle, unused):
-        pid = W.DWORD()
-        thread = user.GetWindowThreadProcessId(handle, C.byref(pid))
-        # This helper intentionally inspects the isolated process for diagnostics.
-        if pid.value == plugin._worker._process.pid and user.IsWindowVisible(handle):
-            handles.append((handle, thread))
-        return True
-
-    callback = enum_proc(visit)
-    user.EnumWindows(callback, 0)
-    if not handles:
-        raise RuntimeError("No native plugin window found")
-    handle, thread = handles[0]
+    handle, thread = _drag_target(plugin, user)
     user.PostMessageW(handle, 0x0112, 0xF010, 0)  # WM_SYSCOMMAND / SC_MOVE
     info = ThreadInfo()
     info.size = C.sizeof(info)
